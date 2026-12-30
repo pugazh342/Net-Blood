@@ -149,7 +149,7 @@ pub async fn recent_flows(state: web::Data<AppState>, query: web::Query<Paginati
 }
 
 #[get("/api/flows")]
-pub async fn flows(state: web::Data<AppState>, query: web::Query<Pagination>) -> HttpResponse {
+pub async fn list_flows(state: web::Data<AppState>, query: web::Query<Pagination>) -> HttpResponse {
     let flows = state.flows.read().map(|flows| {
         flows.iter().rev()
             .filter(|flow| query.label.as_ref().map(|label| label == "All" || flow.label.as_deref() == Some(label.as_str())).unwrap_or(true))
@@ -179,7 +179,7 @@ pub async fn recent_alerts(state: web::Data<AppState>, query: web::Query<Paginat
 }
 
 #[get("/api/alerts")]
-pub async fn alerts(state: web::Data<AppState>, query: web::Query<Pagination>) -> HttpResponse {
+pub async fn list_alerts(state: web::Data<AppState>, query: web::Query<Pagination>) -> HttpResponse {
     // The shared store currently returns the recent alert window. Filtering is
     // applied at the API edge so the SQL schema stays compact and portable.
     let mut alerts = match state.generator.database().get_recent_alerts(1000) {

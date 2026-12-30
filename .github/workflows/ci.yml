@@ -60,12 +60,12 @@ jobs:
             {
               echo '### Rust compiler diagnostics'
               echo '```text'
-              tail -n 180 /tmp/ai-nids-cargo-test.log
+              tail -n 400 /tmp/ai-nids-cargo-test.log
               echo '```'
             } > /tmp/ai-nids-rust-diagnostics.md
             gh pr comment "$PR_NUMBER" --body-file /tmp/ai-nids-rust-diagnostics.md
           else
-            tail -n 180 /tmp/ai-nids-cargo-test.log
+            tail -n 400 /tmp/ai-nids-cargo-test.log
           fi
 
   blood:
@@ -73,36 +73,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blood compiler and WASM linker
+      - name: Install Blood 0.0.25 and WASM linker
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
-          curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.25/SHA256SUMS.txt -o /tmp/blood-sha256sums.txt
-          curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz -o /tmp/blood-compiler.tar.gz
-          expected=$(awk '$2 == "blood-0.0.25-linux-x86_64.tar.gz" {print $1}' /tmp/blood-sha256sums.txt)
-          actual=$(sha256sum /tmp/blood-compiler.tar.gz | awk '{print $1}')
-          test -n "$expected" && test "$expected" = "$actual"
-          mkdir -p /tmp/blood-compiler
-          tar -xzf /tmp/blood-compiler.tar.gz -C /tmp/blood-compiler
-          compiler=$(find /tmp/blood-compiler -type f -name 'blood*' -perm -111 | head -n 1)
-          if [ -z "$compiler" ]; then
-            compiler=$(find /tmp/blood-compiler -type f -name 'blood*' | head -n 1)
-            chmod +x "$compiler"
-          fi
-          test -n "$compiler"
-          echo "$(dirname "$compiler")" >> "$GITHUB_PATH"
-          blood --version
+          curl -fL https://github.com/anomalyco/blood/raw/refs/tags/v0.0.25/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          blood --version | tee /tmp/ai-nids-blood-check.log
       - name: Check and test Blood package
         run: |
           set -o pipefail
-          blood check blood_dashboard/ 2>&1 | tee /tmp/ai-nids-blood-check.log
-          blood test blood_dashboard/ 2>&1 | tee -a /tmp/ai-nids-blood-check.log
+          cd blood_dashboard
+          blood check . 2>&1 | tee -a /tmp/ai-nids-blood-check.log
+          blood test . 2>&1 | tee -a /tmp/ai-nids-blood-check.log
       - name: Build Blood WASM dashboard
         run: |
           set -o pipefail
-          mkdir -p blood_dashboard/dist
           cd blood_dashboard
-          blood build ai_nids.dashboard.root -o dist/ai-nids-dashboard.wasm --cdylib --target wasm32-unknown-unknown 2>&1 | tee -a /tmp/ai-nids-blood-check.log
+          mkdir -p dist
+          blood build ai_nids.dashboard.root -o dist/ai-nids-dashboard.wasm --emit cdylib --target wasm32-unknown-unknown 2>&1 | tee -a /tmp/ai-nids-blood-check.log
       - name: Publish bounded Blood diagnostics on failure
         if: failure()
         env:
