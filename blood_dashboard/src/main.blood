@@ -1,0 +1,115 @@
+/// AI-NIDS typed dashboard logic for Blood 0.0.25 / WebAssembly.
+/// The full visual dashboard is available in the React development preview.
+/// This module intentionally has no host capabilities or FFI dependencies.
+namespace ai_nids.dashboard
+
+@derive(Copy, std.Eq)
+pub enum Severity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+pub fn severity_for_score(score: f64) -> Severity {
+    if score >= 0.90 {
+        .Critical
+    } else if score >= 0.75 {
+        .High
+    } else if score >= 0.55 {
+        .Medium
+    } else if score >= 0.40 {
+        .Low
+    } else {
+        .Low
+    }
+}
+
+pub fn composite_score(ml_confidence: f64, ml_is_attack: bool, rule_score: f64) -> f64 {
+    let ml_score = if ml_is_attack { ml_confidence } else { 0.0 }
+    (ml_score * 0.7) + (rule_score * 0.3)
+}
+
+pub fn threat_score(active_alerts: u64, critical_alerts: u64) -> u64 {
+    let score = 18 + (active_alerts * 4) + (critical_alerts * 3)
+    if score > 96 { 96 } else { score }
+}
+
+pub fn severity_color(severity: Severity) -> str {
+    match severity {
+        .Low => "#4ade80",
+        .Medium => "#fbbf24",
+        .High => "#fb923c",
+        .Critical => "#fb7185",
+    }
+}
+
+pub fn attack_label(index: u64) -> str {
+    match index {
+        0 => "Benign",
+        1 => "DoS",
+        2 => "DDoS",
+        3 => "PortScan",
+        4 => "BruteForce",
+        5 => "WebAttack",
+        6 => "Botnet",
+        7 => "ZeroDay",
+        _ => "Unknown",
+    }
+}
+
+/// Numeric WASM exports use plain integer/float ABI values so a browser can
+/// instantiate the module without a JavaScript glue generator.
+@export("ai_nids_threat_score")
+pub fn export_threat_score(active_alerts: u64, critical_alerts: u64) -> u64 {
+    threat_score(active_alerts, critical_alerts)
+}
+
+@export("ai_nids_composite_score")
+pub fn export_composite_score(ml_confidence: f64, ml_is_attack: u32, rule_score: f64) -> f64 {
+    composite_score(ml_confidence, ml_is_attack != 0, rule_score)
+}
+
+@export("ai_nids_severity")
+pub fn export_severity(score: f64) -> u64 {
+    match severity_for_score(score) {
+        .Low => 0,
+        .Medium => 1,
+        .High => 2,
+        .Critical => 3,
+    }
+}
+
+/// Keep the export set reachable from the package root, following Blood's
+/// freestanding cdylib convention.
+@export("ai_nids_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x41494e53 {
+        let _ = export_threat_score(7, 3)
+        let _ = export_composite_score(0.98, 1, 1.0)
+        let _ = export_severity(0.95)
+    }
+    flag
+}
+
+test "composite score combines independent signals" {
+    assert composite_score(0.98, true, 1.0) >= 0.90
+    assert composite_score(0.30, true, 0.0) < 0.40
+}
+
+test "threat score is bounded" {
+    assert threat_score(0, 0) == 18
+    assert threat_score(1000, 1000) == 96
+}
+
+test "attack labels use the shared eight-class contract" {
+    assert attack_label(0) == "Benign"
+    assert attack_label(7) == "ZeroDay"
+}
+
+test "severity thresholds are stable" {
+    assert severity_for_score(0.95) == .Critical
+    assert severity_for_score(0.80) == .High
+    assert severity_for_score(0.60) == .Medium
+    assert severity_for_score(0.10) == .Low
+}

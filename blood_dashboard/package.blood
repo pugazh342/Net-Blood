@@ -1,0 +1,9 @@
+Package {
+    name: "ai-nids-dashboard"
+    src: "src"
+    entry: "ai_nids.dashboard.root"
+    deps: []
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: [] }
+}

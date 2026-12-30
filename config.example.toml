@@ -1,0 +1,13 @@
+# Copy to config.toml and adjust for your host.
+interface = "eth0"
+ai_engine_url = "http://127.0.0.1:8001"
+# Full Rust pipeline: API bridge -> Python inference -> alert engine -> SQLite.
+flow_endpoint = "http://127.0.0.1:8080/api/predict"
+# Direct Python inference only: http://127.0.0.1:8001/predict
+api_key = null
+offline_file = null
+bpf = "tcp or udp or icmp"
+
+# Windows example:
+# interface = "\\Device\\NPF_{your-interface-guid}"
+# offline_file = "C:\\captures\\sample.pcap"

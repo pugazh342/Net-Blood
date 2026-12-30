@@ -1,0 +1,3 @@
+-r requirements.txt
+# Optional DNN and autoencoder training (large download).
+tensorflow==2.17.0
