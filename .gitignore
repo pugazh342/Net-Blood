@@ -1,0 +1,29 @@
+node_modules/
+dist/
+blood_dashboard/dist/
+.vite/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.log
+.DS_Store
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Python models and local runtime data
+saved_models/
+data/*.db
+data/*.db-*
+.ai_nids_demo.db
+
+# Local configuration, captures, and datasets
+config.toml
+captures/
+datasets/
+
+# Editor
+.idea/
+.vscode/
