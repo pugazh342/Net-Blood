@@ -4,7 +4,8 @@ mod state;
 
 use std::path::Path;
 
-use actix_web::middleware::{Cors, Logger};
+use actix_cors::Cors;
+use actix_web::middleware::Logger;
 use actix_web::{web, App, HttpServer};
 use anyhow::{Context, Result};
 use ml_client::MlClient;

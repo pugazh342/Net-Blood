@@ -1,6 +1,6 @@
 # Blood/WebAssembly dashboard module
 
-`src/main.blood` is the Blood 0.0.25 package entry for AI-NIDS dashboard logic. It defines severity thresholds, composite ML/rule scoring, bounded threat scores, attack labels, colors, tests, and plain-value WebAssembly exports. `package.blood` declares a freestanding package with no host capabilities or FFI dependencies.
+`src/main.blood` is the Blood 0.0.25 package entry for AI-NIDS dashboard logic. It defines severity thresholds, composite ML/rule scoring, bounded threat scores, attack labels, colors, tests, and plain-value WebAssembly exports. `package.blood` declares a freestanding package with no host capabilities or external C sources, and admits the four WebAssembly export symbols.
 
 The full visual dashboard is available in the runnable React preview in `src/`. `UI_REFERENCE.md` records the native UI component contract and API shapes.
 

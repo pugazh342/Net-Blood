@@ -41,6 +41,8 @@ jobs:
   rust:
     name: Rust workspace tests
     runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -49,7 +51,7 @@ jobs:
       - name: Test Rust workspace
         run: |
           set -o pipefail
-          cargo test --workspace --all-targets 2>&1 | tee /tmp/ai-nids-cargo-test.log
+          cargo test --workspace --all-targets --message-format short 2>&1 | tee /tmp/ai-nids-cargo-test.log
       - name: Publish bounded Rust diagnostics on failure
         if: failure()
         env:

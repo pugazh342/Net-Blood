@@ -16,6 +16,7 @@ authors = ["NetBlood / AI-NIDS contributors"]
 [workspace.dependencies]
 anyhow = "1"
 actix-web = "4"
+actix-cors = "0.7"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 dashmap = "6"
 pcap = "2"

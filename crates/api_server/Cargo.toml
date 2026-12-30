@@ -9,6 +9,7 @@ nids_core = { path = "../nids_core" }
 alert_engine = { path = "../alert_engine" }
 anyhow.workspace = true
 actix-web.workspace = true
+actix-cors.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
