@@ -8,8 +8,10 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "api": "python3 -m ai_engine.main",
-    "test:python": "python3 -m pytest tests/python -q"
+    "api": "node scripts/run-python.js -m ai_engine.main",
+    "test:python": "node scripts/run-python.js -m pytest tests/python -q",
+    "train": "node scripts/run-python.js -m ai_engine.train",
+    "prepare:dataset": "node scripts/run-python.js -m ai_engine.prepare_dataset"
   },
   "dependencies": {
     "react": "^19.0.0",

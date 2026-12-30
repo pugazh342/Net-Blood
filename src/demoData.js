@@ -22,6 +22,8 @@ export const fallbackStats = {
   bytes_per_second: 18340200,
   active_alerts: 7,
   capture_status: 'active',
+  capture_mode: 'demo',
+  data_source: 'synthetic-demo',
   model_source: 'demo-synthetic',
   attack_breakdown: { Benign: 120015, DoS: 1200, DDoS: 800, PortScan: 2100, BruteForce: 315, WebAttack: 500, Botnet: 400, ZeroDay: 100 },
   chart_data: Array.from({ length: 60 }, (_, index) => 12000 + Math.sin(index / 4) * 2200 + index * 45),

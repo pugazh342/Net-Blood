@@ -35,3 +35,39 @@ def test_invalid_feature_count_is_rejected():
         assert "Expected 54 features" in str(error)
     else:
         raise AssertionError("Expected ValueError")
+
+
+class IdentityScaler:
+    def transform(self, values):
+        return values
+
+
+class FakeDNN:
+    def predict(self, values, verbose=0):
+        return [[0.01] * 7 + [0.93]]
+
+
+class FakeAutoencoder:
+    def predict(self, values, verbose=0):
+        return [[0.0] * 54]
+
+
+def test_dnn_probabilities_are_used_when_artifact_is_loaded():
+    engine = InferenceEngine(model_dir="saved_models_does_not_exist")
+    engine.model_type = "dnn"
+    engine.scaler = IdentityScaler()
+    engine.dnn_model = FakeDNN()
+    result = engine.predict([0.0] * 54)
+    assert result["model_source"] == "dnn-trained"
+    assert result["attack_type"] == "ZeroDay"
+
+
+def test_autoencoder_anomaly_can_boost_zero_day_in_ensemble():
+    engine = InferenceEngine(model_dir="saved_models_does_not_exist")
+    engine.model_type = "ensemble"
+    engine.scaler = IdentityScaler()
+    engine.autoencoder_model = FakeAutoencoder()
+    engine.autoencoder_threshold = 0.01
+    result = engine.predict([1.0] * 54)
+    assert result["model_source"] == "ensemble-autoencoder"
+    assert result["attack_type"] == "ZeroDay"

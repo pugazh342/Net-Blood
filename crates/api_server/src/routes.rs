@@ -221,7 +221,9 @@ pub async fn predict_single(
     request: web::Json<PredictRequest>,
 ) -> HttpResponse {
     if request.features.len() != nids_core::FEATURE_COUNT {
-        return HttpResponse::BadRequest().json(serde_json::json!({"detail": format!("Expected {} features", nids_core::FEATURE_COUNT))}));
+        return HttpResponse::BadRequest().json(serde_json::json!({
+            "detail": format!("Expected {} features", nids_core::FEATURE_COUNT)
+        }));
     }
     let prediction = match client.predict(&request).await {
         Ok(prediction) => prediction,

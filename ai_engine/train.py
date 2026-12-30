@@ -1,17 +1,19 @@
-"""Train AI-NIDS classifiers on a CICIDS2018-compatible CSV dataset.
+"""Train and evaluate AI-NIDS classifiers on a CICIDS2018-compatible CSV.
 
 Example:
     python -m ai_engine.train --dataset datasets/CICIDS2018_processed.csv
 
-TensorFlow is optional. XGBoost is the primary production model; the training
-script also evaluates Random Forest and, when TensorFlow is installed, a DNN and
-an autoencoder for zero-day anomaly detection.
+TensorFlow is optional. XGBoost is the primary production model; Random Forest,
+DNN, and a benign-only autoencoder are also evaluated when available. Metrics
+are always computed on the held-out test split, never on the demo data.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
@@ -22,42 +24,7 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
-
-CLASS_NAMES = ["Benign", "DoS", "DDoS", "PortScan", "BruteForce", "WebAttack", "Botnet", "ZeroDay"]
-ATTACK_MAP = {
-    "BENIGN": 0,
-    "DoS Hulk": 1,
-    "DoS GoldenEye": 1,
-    "DoS slowloris": 1,
-    "DoS Slowhttptest": 1,
-    "DDoS": 2,
-    "PortScan": 3,
-    "FTP-Patator": 4,
-    "SSH-Patator": 4,
-    "Web Attack – Brute Force": 5,
-    "Web Attack – XSS": 5,
-    "Web Attack – Sql Injection": 5,
-    "Bot": 6,
-    "Infiltration": 7,
-}
-
-# The 54-value vector shared by the Rust feature extractor, Python trainer, and
-# REST API. Optional CICIDS columns can be projected into this layout by a
-# dataset-preparation step without changing the inference contract.
-FEATURE_COLS = [
-    "Flow Duration", "Total Fwd Packets", "Total Bwd Packets", "Total Length of Fwd Packets",
-    "Total Length of Bwd Packets", "Fwd Packet Length Max", "Fwd Packet Length Min", "Fwd Packet Length Mean",
-    "Fwd Packet Length Std", "Bwd Packet Length Max", "Bwd Packet Length Min", "Bwd Packet Length Mean",
-    "Bwd Packet Length Std", "Flow Bytes/s", "Flow Packets/s", "Fwd IAT Mean", "Fwd IAT Std", "Fwd IAT Max",
-    "Fwd IAT Min", "Fwd IAT Total", "Bwd IAT Total", "Bwd IAT Mean", "Bwd IAT Std", "Bwd IAT Max", "Bwd IAT Min",
-    "Fwd PSH Flags", "Bwd PSH Flags", "Fwd URG Flags", "Bwd URG Flags", "FIN Flag Count", "SYN Flag Count",
-    "RST Flag Count", "PSH Flag Count", "ACK Flag Count", "URG Flag Count", "CWE Flag Count", "ECE Flag Count",
-    "Down/Up Ratio", "Average Packet Size", "Avg Fwd Segment Size", "Avg Bwd Segment Size",
-    "Init_Win_bytes_forward", "Init_Win_bytes_backward", "act_data_pkt_fwd", "min_seg_size_forward",
-    "Subflow Fwd Packets", "Subflow Fwd Bytes", "Subflow Bwd Packets", "Subflow Bwd Bytes",
-    "Active Mean", "Active Std", "Active Max", "Active Min", "Idle Mean",
-]
-assert len(FEATURE_COLS) == 54
+from .schema import CLASS_NAMES, FEATURE_COLS, label_to_index
 
 
 def load_dataset(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
@@ -69,9 +36,56 @@ def load_dataset(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     if "Label" not in frame.columns:
         raise ValueError("Dataset must contain a Label column")
     frame = frame.replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURE_COLS + ["Label"])
-    labels = frame["Label"].map(lambda value: ATTACK_MAP.get(str(value).strip(), 7)).to_numpy(dtype=np.int32)
+    if frame.empty:
+        raise ValueError("Dataset has no complete rows after validation")
+    labels = frame["Label"].map(label_to_index).to_numpy(dtype=np.int32)
     features = frame[FEATURE_COLS].to_numpy(dtype=np.float32)
+    if not np.isfinite(features).all():
+        raise ValueError("Dataset features must all be finite numbers")
     return features, labels
+
+
+def split_dataset(features: np.ndarray, labels: np.ndarray):
+    """Return train/validation/test arrays and split metadata.
+
+    Stratification is preferred for CICIDS2018. Small or single-member classes
+    use a deterministic unstratified fallback rather than failing cryptically.
+    """
+
+    if len(features) < 3:
+        raise ValueError("At least three rows are required for train/validation/test splits")
+    try:
+        x_train, x_temp, y_train, y_temp = train_test_split(
+            features, labels, test_size=0.30, random_state=42, stratify=labels
+        )
+        x_val, x_test, y_val, y_test = train_test_split(
+            x_temp, y_temp, test_size=2 / 3, random_state=42, stratify=y_temp
+        )
+        strategy = "stratified-70/10/20"
+    except ValueError:
+        rng = np.random.default_rng(42)
+        indices = rng.permutation(len(labels))
+        test_count = max(1, int(round(len(labels) * 0.20)))
+        validation_count = max(1, int(round(len(labels) * 0.10)))
+        if test_count + validation_count >= len(labels):
+            test_count = validation_count = 1
+        train_count = len(labels) - test_count - validation_count
+        if train_count < 1:
+            raise ValueError("Not enough rows for three non-empty splits")
+        train_indices = indices[:train_count]
+        validation_indices = indices[train_count:train_count + validation_count]
+        test_indices = indices[train_count + validation_count:]
+        x_train, x_val, x_test = features[train_indices], features[validation_indices], features[test_indices]
+        y_train, y_val, y_test = labels[train_indices], labels[validation_indices], labels[test_indices]
+        strategy = "deterministic-unstratified-fallback"
+    metadata = {
+        "strategy": strategy,
+        "train_rows": int(len(y_train)),
+        "validation_rows": int(len(y_val)),
+        "test_rows": int(len(y_test)),
+        "random_state": 42,
+    }
+    return (x_train, x_val, x_test, y_train, y_val, y_test), metadata
 
 
 def evaluate(model, features: np.ndarray, labels: np.ndarray, name: str) -> dict:
@@ -79,15 +93,23 @@ def evaluate(model, features: np.ndarray, labels: np.ndarray, name: str) -> dict
         predictions = model.predict(features)
         probabilities = model.predict_proba(features)
     else:
-        # Keras models expose predict() as the probability output.
-        probabilities = model.predict(features)
+        try:
+            probabilities = model.predict(features, verbose=0)
+        except TypeError:
+            probabilities = model.predict(features)
         predictions = np.argmax(probabilities, axis=1)
+    probabilities = np.asarray(probabilities)
     class_ids = list(range(len(CLASS_NAMES)))
-    report = classification_report(labels, predictions, labels=class_ids, target_names=CLASS_NAMES, digits=4, output_dict=True, zero_division=0)
+    report = classification_report(
+        labels, predictions, labels=class_ids, target_names=CLASS_NAMES,
+        digits=4, output_dict=True, zero_division=0,
+    )
     try:
-        roc_auc = float(roc_auc_score(labels, probabilities, multi_class="ovr", average="weighted")) if len(np.unique(labels)) > 1 else 0.0
+        roc_auc = float(
+            roc_auc_score(labels, probabilities, multi_class="ovr", average="weighted")
+            if len(np.unique(labels)) > 1 else 0.0
+        )
     except ValueError:
-        # A small or single-class validation split cannot define a multiclass AUC.
         roc_auc = 0.0
     metrics = {
         "model": name,
@@ -106,16 +128,9 @@ def train_xgboost(features: np.ndarray, labels: np.ndarray):
     import xgboost as xgb
 
     model = xgb.XGBClassifier(
-        n_estimators=300,
-        max_depth=8,
-        learning_rate=0.1,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        min_child_weight=5,
-        gamma=0.1,
-        eval_metric="mlogloss",
-        random_state=42,
-        n_jobs=-1,
+        n_estimators=300, max_depth=8, learning_rate=0.1, subsample=0.8,
+        colsample_bytree=0.8, min_child_weight=5, gamma=0.1,
+        eval_metric="mlogloss", random_state=42, n_jobs=-1,
     )
     model.fit(features, labels)
     return model
@@ -135,18 +150,20 @@ def train_dnn(features: np.ndarray, labels: np.ndarray):
     outputs = tf.keras.layers.Dense(len(CLASS_NAMES), activation="softmax")(x)
     model = tf.keras.Model(inputs, outputs)
     model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+    validation_split = 0.1 if len(features) >= 10 else 0.0
+    callbacks = []
+    if validation_split:
+        callbacks.append(tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=5, restore_best_weights=True))
     model.fit(
-        features,
-        labels,
-        validation_split=0.1,
-        epochs=50,
-        batch_size=1024,
-        callbacks=[tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=5, restore_best_weights=True)],
+        features, labels, validation_split=validation_split, epochs=50,
+        batch_size=min(1024, max(1, len(features))), callbacks=callbacks, verbose=0,
     )
     return model
 
 
-def train_autoencoder(features: np.ndarray):
+def train_autoencoder(features: np.ndarray) -> tuple[object, float]:
+    """Train on benign scaled features and return a 99th-percentile threshold."""
+
     import tensorflow as tf
 
     inputs = tf.keras.Input(shape=(features.shape[1],))
@@ -155,23 +172,38 @@ def train_autoencoder(features: np.ndarray):
     encoded = tf.keras.layers.Dense(8, activation="relu", name="latent")(x)
     x = tf.keras.layers.Dense(16, activation="relu")(encoded)
     x = tf.keras.layers.Dense(32, activation="relu")(x)
-    outputs = tf.keras.layers.Dense(features.shape[1], activation="sigmoid")(x)
+    # Scaled features can be negative, so the reconstruction output is linear.
+    outputs = tf.keras.layers.Dense(features.shape[1], activation="linear")(x)
     model = tf.keras.Model(inputs, outputs)
     model.compile(optimizer="adam", loss="mse")
-    model.fit(features, features, epochs=30, batch_size=512, validation_split=0.1)
-    return model, encoded
+    model.fit(
+        features, features, epochs=30, batch_size=min(512, max(1, len(features))),
+        validation_split=0.1 if len(features) >= 10 else 0.0, verbose=0,
+    )
+    reconstruction = model.predict(features, verbose=0)
+    errors = np.mean((features - reconstruction) ** 2, axis=1)
+    threshold = float(np.percentile(errors, 99)) if len(errors) else 0.0
+    return model, threshold
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", default="datasets/CICIDS2018_processed.csv")
     parser.add_argument("--output", default="saved_models")
-    parser.add_argument("--skip-dnn", action="store_true")
+    parser.add_argument("--skip-dnn", action="store_true", help="Skip TensorFlow DNN and autoencoder training")
     args = parser.parse_args()
 
-    features, labels = load_dataset(args.dataset)
-    x_train, x_temp, y_train, y_temp = train_test_split(features, labels, test_size=0.30, random_state=42, stratify=labels)
-    x_val, x_test, y_val, y_test = train_test_split(x_temp, y_temp, test_size=2 / 3, random_state=42, stratify=y_temp)
+    dataset_path = Path(args.dataset)
+    features, labels = load_dataset(dataset_path)
+    (x_train, x_val, x_test, y_train, y_val, y_test), split_metadata = split_dataset(features, labels)
     scaler = StandardScaler()
     x_train = scaler.fit_transform(x_train)
     x_val = scaler.transform(x_val)
@@ -179,29 +211,54 @@ def main() -> None:
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     joblib.dump(scaler, output / "scaler.pkl")
+    (output / "feature_columns.json").write_text(json.dumps(FEATURE_COLS, indent=2))
+    (output / "class_names.json").write_text(json.dumps(CLASS_NAMES, indent=2))
 
     xgboost = train_xgboost(x_train, y_train)
     joblib.dump(xgboost, output / "xgb_model.pkl")
     metrics = {"xgboost": evaluate(xgboost, x_test, y_test, "XGBoost")}
 
-    forest = RandomForestClassifier(n_estimators=200, max_depth=25, min_samples_split=5, class_weight="balanced", random_state=42)
+    forest = RandomForestClassifier(
+        n_estimators=200, max_depth=25, min_samples_split=5,
+        class_weight="balanced", random_state=42,
+    )
     forest.fit(x_train, y_train)
     joblib.dump(forest, output / "rf_model.pkl")
     metrics["random_forest"] = evaluate(forest, x_test, y_test, "Random Forest")
 
+    trained_models = ["xgboost", "random_forest"]
     if not args.skip_dnn:
         try:
             dnn = train_dnn(x_train, y_train)
             dnn.save(output / "dnn_model.h5")
             metrics["dnn"] = evaluate(dnn, x_test, y_test, "DNN")
+            trained_models.append("dnn")
             benign = x_train[y_train == 0]
             if len(benign):
-                autoencoder, _ = train_autoencoder(benign)
+                autoencoder, threshold = train_autoencoder(benign)
                 autoencoder.save(output / "autoencoder.h5")
+                (output / "autoencoder_threshold.json").write_text(json.dumps({
+                    "threshold": threshold,
+                    "percentile": 99,
+                    "feature_count": len(FEATURE_COLS),
+                    "training_rows": int(len(benign)),
+                }, indent=2))
+                trained_models.append("autoencoder")
         except ImportError:
             print("TensorFlow is not installed; skipping DNN and autoencoder training.")
 
     (output / "metrics.json").write_text(json.dumps(metrics, indent=2))
+    training_metadata = {
+        "dataset_sha256": _sha256(dataset_path),
+        "dataset_rows": int(len(labels)),
+        "feature_columns": FEATURE_COLS,
+        "class_names": CLASS_NAMES,
+        "split": split_metadata,
+        "trained_models": trained_models,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "note": "Metrics are held-out test results for this dataset only; no production performance claim is implied.",
+    }
+    (output / "training.json").write_text(json.dumps(training_metadata, indent=2))
     print(f"Models and metrics saved to {output}")
 
 
