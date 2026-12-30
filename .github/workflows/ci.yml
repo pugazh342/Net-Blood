@@ -1,5 +1,9 @@
 name: CI
 
+permissions:
+  contents: read
+  pull-requests: write
+
 on:
   push:
   pull_request:
@@ -43,4 +47,23 @@ jobs:
       - name: Install native capture dependency
         run: sudo apt-get update && sudo apt-get install -y libpcap-dev
       - name: Test Rust workspace
-        run: cargo test --workspace --all-targets
+        run: |
+          set -o pipefail
+          cargo test --workspace --all-targets 2>&1 | tee /tmp/ai-nids-cargo-test.log
+      - name: Publish bounded Rust diagnostics on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR_NUMBER" ]; then
+            {
+              echo '### Rust compiler diagnostics'
+              echo '```text'
+              tail -n 180 /tmp/ai-nids-cargo-test.log
+              echo '```'
+            } > /tmp/ai-nids-rust-diagnostics.md
+            gh pr comment "$PR_NUMBER" --body-file /tmp/ai-nids-rust-diagnostics.md
+          else
+            tail -n 180 /tmp/ai-nids-cargo-test.log
+          fi
