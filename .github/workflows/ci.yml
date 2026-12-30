@@ -1,0 +1,114 @@
+name: CI
+
+permissions:
+  contents: read
+  pull-requests: write
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  python:
+    name: Python inference and API tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run Python tests
+        run: python -m pytest tests/python -q
+
+  frontend:
+    name: Dashboard production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build dashboard
+        run: npm run build
+
+  rust:
+    name: Rust workspace tests
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native capture dependency
+        run: sudo apt-get update && sudo apt-get install -y libpcap-dev
+      - name: Test Rust workspace
+        run: |
+          set -o pipefail
+          cargo test --workspace --all-targets --message-format short 2>&1 | tee /tmp/ai-nids-cargo-test.log
+      - name: Publish bounded Rust diagnostics on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR_NUMBER" ]; then
+            {
+              echo '### Rust compiler diagnostics'
+              echo '```text'
+              tail -n 400 /tmp/ai-nids-cargo-test.log
+              echo '```'
+            } > /tmp/ai-nids-rust-diagnostics.md
+            gh pr comment "$PR_NUMBER" --body-file /tmp/ai-nids-rust-diagnostics.md
+          else
+            tail -n 400 /tmp/ai-nids-cargo-test.log
+          fi
+
+  blood:
+    name: Blood WASM dashboard check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.25 and WASM linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          curl -fL https://github.com/anomalyco/blood/raw/refs/tags/v0.0.25/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          blood --version | tee /tmp/ai-nids-blood-check.log
+      - name: Check and test Blood package
+        run: |
+          set -o pipefail
+          cd blood_dashboard
+          blood check . 2>&1 | tee -a /tmp/ai-nids-blood-check.log
+          blood test . 2>&1 | tee -a /tmp/ai-nids-blood-check.log
+      - name: Build Blood WASM dashboard
+        run: |
+          set -o pipefail
+          cd blood_dashboard
+          mkdir -p dist
+          blood build ai_nids.dashboard.root -o dist/ai-nids-dashboard.wasm --emit cdylib --target wasm32-unknown-unknown 2>&1 | tee -a /tmp/ai-nids-blood-check.log
+      - name: Publish bounded Blood diagnostics on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR_NUMBER" ] && [ -f /tmp/ai-nids-blood-check.log ]; then
+            {
+              echo '### Blood compiler diagnostics'
+              echo '```text'
+              tail -n 180 /tmp/ai-nids-blood-check.log
+              echo '```'
+            } > /tmp/ai-nids-blood-diagnostics.md
+            gh pr comment "$PR_NUMBER" --body-file /tmp/ai-nids-blood-diagnostics.md
+          else
+            tail -n 180 /tmp/ai-nids-blood-check.log 2>/dev/null || true
+          fi

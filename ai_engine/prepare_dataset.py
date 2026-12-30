@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .train import FEATURE_COLS
+from .schema import FEATURE_COLS
 
 
 ALIASES = {

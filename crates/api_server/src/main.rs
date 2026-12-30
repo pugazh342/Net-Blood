@@ -4,7 +4,8 @@ mod state;
 
 use std::path::Path;
 
-use actix_web::middleware::{Cors, Logger};
+use actix_cors::Cors;
+use actix_web::middleware::Logger;
 use actix_web::{web, App, HttpServer};
 use anyhow::{Context, Result};
 use ml_client::MlClient;
@@ -50,10 +51,10 @@ async fn main() -> Result<()> {
             .service(routes::stats)
             .service(routes::live_stats)
             .service(routes::recent_flows)
-            .service(routes::flows)
+            .service(routes::list_flows)
             .service(routes::flow_by_id)
             .service(routes::recent_alerts)
-            .service(routes::alerts)
+            .service(routes::list_alerts)
             .service(routes::alert_by_id)
             .service(routes::acknowledge_alert)
             .service(routes::predict_single)

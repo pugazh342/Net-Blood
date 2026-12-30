@@ -1,9 +1,16 @@
 Package {
-    name: "ai-nids-dashboard"
+    name: "ai_nids.dashboard"
     src: "src"
     entry: "ai_nids.dashboard.root"
     deps: []
     caps: []
     test_caps: []
-    ffi: Ffi { symbols: [] }
+    ffi: Ffi {
+        symbols: [
+            "ai_nids_threat_score",
+            "ai_nids_composite_score",
+            "ai_nids_severity",
+            "ai_nids_root",
+        ]
+    }
 }

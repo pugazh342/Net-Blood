@@ -73,7 +73,7 @@ export function Sparkline({ data = [], color = '#67e8f9', width = 120, height = 
   return <svg className="sparkline" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none"><polyline points={points} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 
-export function TrafficChart({ data = [], color = '#67e8f9', height = 250, label = 'Packets / second' }) {
+export function TrafficChart({ data = [], color = '#67e8f9', height = 250, label = 'Packets / second', live = true }) {
   const gradientId = useId().replaceAll(':', '');
   const width = 760;
   const chartHeight = 190;
@@ -90,7 +90,7 @@ export function TrafficChart({ data = [], color = '#67e8f9', height = 250, label
   const area = `M 0 ${chartHeight} L ${points.map((point) => `${point.x} ${point.y}`).join(' L ')} L ${width} ${chartHeight} Z`;
   return (
     <div className="traffic-chart">
-      <div className="chart-legend"><span><i style={{ background: color }} />{label}</span><span className="chart-live"><StatusDot pulse /> LIVE</span></div>
+      <div className="chart-legend"><span><i style={{ background: color }} />{label}</span><span className="chart-live"><StatusDot pulse={live} /> {live ? 'LIVE' : 'DEMO'}</span></div>
       <svg viewBox={`0 0 ${width} ${chartHeight + 28}`} preserveAspectRatio="none" role="img" aria-label={`${label} over the last 60 seconds`}>
         <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={color} stopOpacity=".28"/><stop offset="100%" stopColor={color} stopOpacity="0"/></linearGradient></defs>
         {[0, 1, 2, 3].map((lineNumber) => <line key={lineNumber} x1="0" x2={width} y1={20 + lineNumber * 48} y2={20 + lineNumber * 48} stroke="#263449" strokeDasharray="4 6" />)}

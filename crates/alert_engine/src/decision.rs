@@ -44,9 +44,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ml_only_alert_gets_a_severity() {
+    fn ml_only_alert_uses_weighted_confidence() {
         let decision = DecisionEngine::default().evaluate(&FlowFeatures::default(), 0.98, true);
-        assert_eq!(decision.severity, AlertSeverity::Critical);
+        assert!((decision.composite_score - 0.686).abs() < 1e-12);
+        assert_eq!(decision.severity, AlertSeverity::Medium);
         assert!(decision.rule.is_none());
     }
 }

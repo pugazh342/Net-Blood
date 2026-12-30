@@ -1,6 +1,6 @@
 /// AI-NIDS typed dashboard logic for Blood 0.0.25 / WebAssembly.
 /// The full visual dashboard is available in the React development preview.
-/// This module intentionally has no host capabilities or FFI dependencies.
+/// It has no host capabilities or external C sources; package.blood declares its export symbols.
 namespace ai_nids.dashboard
 
 @derive(Copy, std.Eq)
@@ -85,9 +85,9 @@ pub fn export_severity(score: f64) -> u64 {
 @export("ai_nids_root")
 pub fn root(flag: u32) -> u32 {
     if flag == 0x41494e53 {
-        let _ = export_threat_score(7, 3)
-        let _ = export_composite_score(0.98, 1, 1.0)
-        let _ = export_severity(0.95)
+        let _ = threat_score(7, 3)
+        let _ = composite_score(0.98, true, 1.0)
+        let _ = severity_for_score(0.95)
     }
     flag
 }

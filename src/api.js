@@ -1,7 +1,8 @@
 export async function api(path, options = {}) {
+  const { headers, ...requestOptions } = options;
   const response = await fetch(`/api${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
+    ...requestOptions,
+    headers: { 'Content-Type': 'application/json', ...(headers || {}) },
   });
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
@@ -34,7 +35,8 @@ export function formatBytes(value) {
 export function formatTime(timestamp) {
   const date = new Date(Number(timestamp));
   const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
-  if (seconds < 60) return `${seconds || 1}s ago`;
+  if (seconds < 5) return 'just now';
+  if (seconds < 60) return `${seconds}s ago`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });

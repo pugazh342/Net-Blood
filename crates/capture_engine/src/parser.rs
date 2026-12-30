@@ -76,7 +76,7 @@ pub fn parse_packet(data: &[u8]) -> Option<ParsedPacket> {
     dst_ip.copy_from_slice(&data[ip_start + 16..ip_start + 20]);
     let transport = ip_start + ip_header_len;
 
-    let (src_port, dst_port, payload_len, header_len, window_size, tcp_flags) = match protocol {
+    let (src_port, dst_port, payload_len, _header_len, window_size, tcp_flags) = match protocol {
         6 => {
             if ip_end < transport + 20 {
                 return None;

@@ -127,7 +127,7 @@ export default function App() {
     const pending = alerts.filter((alert) => !alert.acknowledged);
     if (!pending.length) return;
     try {
-      await Promise.all(pending.map((alert) => api(`/alerts/${alert.id}/ack`, { method: 'POST' })));
+      await api('/alerts/ack-all', { method: 'POST' });
       setAlerts((current) => current.map((alert) => ({ ...alert, acknowledged: true })));
       setStats((current) => ({ ...current, active_alerts: 0 }));
       showToast(`${pending.length} alerts acknowledged.`);
@@ -178,7 +178,7 @@ export default function App() {
       case 'alerts': return <AlertsPage alerts={alerts} onSelectAlert={setSelectedAlert} onAcknowledge={acknowledge} onAcknowledgeAll={acknowledgeAll} onExportAlerts={exportAlerts} />;
       case 'map': return <AttackMapPage alerts={alerts} stats={stats} />;
       case 'reports': return <ReportsPage stats={stats} alerts={alerts} onExportReport={exportReport} />;
-      case 'system': return <SystemPage stats={stats} interfaces={interfaces} />;
+      case 'system': return <SystemPage stats={stats} interfaces={interfaces} apiOnline={apiOnline} />;
       default: return <OverviewPage stats={stats} alerts={alerts} onNavigate={navigate} onCaptureToggle={toggleCapture} capturing={capturing} onSelectAlert={setSelectedAlert} onAcknowledge={acknowledge} onRefresh={() => loadData(true)} refreshing={refreshing} apiOnline={apiOnline} />;
     }
   };
@@ -196,7 +196,7 @@ export default function App() {
           {['MONITOR', 'ANALYZE'].map((group) => <div className="nav-group" key={group}><div className="nav-group-label">{group}</div>{navigation.filter((item) => item.group === group).map((item) => <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} /><span>{item.label}</span>{item.id === 'alerts' && activeAlerts > 0 && <em>{activeAlerts}</em>}{page === item.id && <i className="nav-active-line" />}</button>)}</div>)}
         </nav>
         <div className="sidebar-spacer" />
-        <div className="sidebar-system-card"><div className="sidebar-system-heading"><span>SYSTEM STATUS</span><StatusDot pulse={capturing} /></div><strong><Icon name="shield" size={16} /> AI-NIDS protected</strong><p>{capturing ? 'Capture engine active' : 'Capture engine paused'}</p><div className="sidebar-system-meta"><span>Rust engine</span><span className="online-text">ONLINE</span></div><div className="sidebar-system-meta"><span>AI inference</span><span className="online-text">ONLINE</span></div></div>
+        <div className="sidebar-system-card"><div className="sidebar-system-heading"><span>SYSTEM STATUS</span><StatusDot pulse={capturing} /></div><strong><Icon name="shield" size={16} /> {stats?.data_source === 'synthetic-demo' ? 'AI-NIDS demo workspace' : 'AI-NIDS protected'}</strong><p>{stats?.data_source === 'synthetic-demo' ? 'Synthetic data stream' : capturing ? 'Capture engine active' : 'Capture engine paused'}</p><div className="sidebar-system-meta"><span>{stats?.data_source === 'synthetic-demo' ? 'Python demo' : 'Python API'}</span><span className="online-text">{apiOnline ? 'ONLINE' : 'OFFLINE'}</span></div><div className="sidebar-system-meta"><span>AI inference</span><span className="online-text">{stats?.model_source === 'demo-synthetic' ? 'DEMO' : 'ONLINE'}</span></div></div>
         <button className={`nav-item system-nav ${page === 'system' ? 'active' : ''}`} onClick={() => navigate('system')}><Icon name="settings" size={19} /><span>System health</span>{page === 'system' && <i className="nav-active-line" />}</button>
         <div className="sidebar-user"><span className="user-avatar">SA</span><div><strong>Security Analyst</strong><span>Administrator</span></div><Icon name="more" size={17} /></div>
       </aside>
