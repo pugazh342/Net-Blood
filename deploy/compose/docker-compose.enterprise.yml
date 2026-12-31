@@ -1,0 +1,66 @@
+# Net-Blood Enterprise reference stack (Postgres + NATS + Vector + control plane).
+# Required secrets are intentionally unset: compose fails fast unless provided.
+#   export POSTGRES_PASSWORD=... AI_NIDS_JWT_SECRET=... AI_NIDS_BOOTSTRAP_TOKEN=...
+#   docker compose -f deploy/compose/docker-compose.enterprise.yml up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: netblood
+      POSTGRES_USER: netblood
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../postgres/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netblood -d netblood"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  nats:
+    image: nats:2-alpine
+    restart: unless-stopped
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+
+  vector:
+    image: timberio/vector:0.41.1-alpine
+    restart: unless-stopped
+    depends_on:
+      - nats
+    volumes:
+      - ./vector.yaml:/etc/vector/vector.yaml:ro
+      - /var/log/suricata:/var/log/suricata:ro
+
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: deploy/control-plane/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_started
+    environment:
+      AI_NIDS_ENTERPRISE: "1"
+      AI_NIDS_JWT_SECRET: ${AI_NIDS_JWT_SECRET:?set AI_NIDS_JWT_SECRET}
+      AI_NIDS_BOOTSTRAP_TOKEN: ${AI_NIDS_BOOTSTRAP_TOKEN:?set AI_NIDS_BOOTSTRAP_TOKEN}
+      AI_NIDS_NATS_URL: nats://nats:4222
+      AI_NIDS_ENTERPRISE_DB: /data/enterprise.db
+      AI_NIDS_IPS_INLINE: "0"
+      AI_NIDS_IPS_INLINE_DRY_RUN: "1"
+      AI_NIDS_IPS_INLINE_FAIL_POLICY: open
+      AI_NIDS_CORS_ORIGINS: ${AI_NIDS_CORS_ORIGINS:-http://127.0.0.1:5173}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - cpdata:/data
+
+volumes:
+  pgdata:
+  cpdata:

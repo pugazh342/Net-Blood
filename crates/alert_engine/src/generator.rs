@@ -1,5 +1,5 @@
 use anyhow::Result;
-use nids_core::{Alert, AlertSeverity, FlowRecord, RuleMatch};
+use nids_core::{Alert, FlowRecord, RuleMatch};
 
 use crate::decision::DecisionEngine;
 use crate::storage::Database;
@@ -27,21 +27,32 @@ impl AlertGenerator {
         if !prediction.is_attack && decision.rule.is_none() {
             return Ok(None);
         }
-        let rule = decision.rule.clone().unwrap_or_else(|| RuleMatch::new(
-            "ML_CLASSIFICATION",
-            decision.severity,
-            prediction.confidence,
-            format!("ML classified flow as {}", prediction.attack_type),
-        ));
-        let mut alert = Alert::new(flow, &rule, prediction.attack_type.clone(), prediction.confidence);
-        alert.severity = if decision.severity == AlertSeverity::Low && prediction.is_attack {
-            AlertSeverity::Low
-        } else {
-            decision.severity
+
+        // Confidence shown for the alert. A deterministic rule that disagrees with
+        // a benign ML verdict supplies its own rule strength; when both agree the
+        // stronger of the two signals is reported.
+        let confidence = match (&decision.rule, prediction.is_attack) {
+            (Some(rule_match), true) => prediction.confidence.max(rule_match.score),
+            (Some(rule_match), false) => rule_match.score,
+            (None, _) => prediction.confidence,
         };
+
+        let rule = decision.rule.clone().unwrap_or_else(|| {
+            RuleMatch::new(
+                "ML_CLASSIFICATION",
+                decision.severity,
+                prediction.confidence,
+                format!("ML classified flow as {}", prediction.attack_type),
+            )
+        });
+        let mut alert = Alert::new(flow, &rule, prediction.attack_type.clone(), confidence);
+        // Decision severity already applies the composite mapping and rule floor.
+        alert.severity = decision.severity;
         self.database.insert_alert(&alert)?;
         Ok(Some(alert))
     }
 
-    pub fn database(&self) -> &Database { &self.database }
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
 }

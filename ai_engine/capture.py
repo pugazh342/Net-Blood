@@ -190,7 +190,112 @@ def parse_packet(data: bytes, linktype: int, timestamp: float) -> Packet | None:
     return None
 
 
-def iter_pcap(data: bytes) -> Iterator[Packet]:
+PCAPNG_SHB_TYPE = 0x0A0D0D0A
+_PCAPNG_SUPPORTED_LINKTYPES = (1, 101, 113)
+
+
+def _pcapng_section_endian(data: bytes, offset: int) -> str:
+    """Return the struct endian character for a Section Header Block."""
+
+    byte_order = data[offset + 8:offset + 12]
+    if byte_order == b"\x1a\x2b\x3c\x4d":
+        return ">"
+    if byte_order == b"\x4d\x3c\x2b\x1a":
+        return "<"
+    raise ValueError("Invalid PCAPng Section Header byte-order magic")
+
+
+def _pcapng_timestamp_units(options: bytes, endian: str) -> int:
+    """Read the if_tsresol option (code 9); return timestamp units per second."""
+
+    position = 0
+    while position + 4 <= len(options):
+        code, length = struct.unpack_from(endian + "HH", options, position)
+        if code == 0:  # opt_endofopt
+            break
+        value_start = position + 4
+        if code == 9 and length >= 1 and value_start < len(options):
+            resolution = options[value_start]
+            if resolution & 0x80:
+                return 1 << (resolution & 0x7F)
+            return 10 ** resolution
+        position = (value_start + length + 3) & ~3
+    return 1_000_000  # PCAPng default timestamp resolution is microseconds
+
+
+def iter_pcapng(data: bytes) -> Iterator[Packet]:
+    """Yield packets from a PCAPng buffer (SHB/IDB/EPB/SPB blocks).
+
+    Only the blocks needed for flow extraction are interpreted; every other
+    block type is skipped using its total length. Timestamps honour each
+    Interface Description Block's if_tsresol option.
+    """
+
+    if len(data) < 28:
+        raise ValueError("PCAPng file is shorter than its Section Header Block")
+
+    offset = 0
+    endian = "<"
+    interfaces: list[tuple[int, int]] = []
+
+    while offset < len(data):
+        if len(data) - offset < 12:
+            raise ValueError(f"Truncated PCAPng block header at byte {offset}")
+
+        is_section_header = data[offset:offset + 4] == b"\x0a\x0d\x0d\x0a"
+        block_endian = _pcapng_section_endian(data, offset) if is_section_header else endian
+        block_type = struct.unpack_from(block_endian + "I", data, offset)[0]
+        block_length = struct.unpack_from(block_endian + "I", data, offset + 4)[0]
+        if block_length < 12 or offset + block_length > len(data):
+            raise ValueError(f"Truncated or invalid PCAPng block at byte {offset}")
+
+        if is_section_header:
+            endian = block_endian
+            interfaces = []
+
+        # The body excludes the 8-byte block header and the trailing length.
+        body = data[offset + 8:offset + block_length - 4]
+
+        if block_type == 0x00000001:  # Interface Description Block
+            if len(body) < 8:
+                raise ValueError("Truncated PCAPng Interface Description Block")
+            linktype, _reserved, _snaplen = struct.unpack_from(endian + "HHI", body, 0)
+            units = _pcapng_timestamp_units(body[8:], endian)
+            interfaces.append((linktype, units))
+
+        elif block_type == 0x00000006:  # Enhanced Packet Block
+            if len(body) < 20:
+                raise ValueError("Truncated PCAPng Enhanced Packet Block")
+            interface_id, timestamp_high, timestamp_low, captured_length, _original = struct.unpack_from(
+                endian + "IIIII", body, 0
+            )
+            if interface_id >= len(interfaces):
+                raise ValueError(f"PCAPng packet references unknown interface {interface_id}")
+            linktype, units = interfaces[interface_id]
+            if linktype in _PCAPNG_SUPPORTED_LINKTYPES:
+                timestamp_units = ((timestamp_high << 32) | timestamp_low) / units
+                packet = parse_packet(body[20:20 + captured_length], linktype, timestamp_units)
+                if packet is not None:
+                    yield packet
+
+        elif block_type == 0x00000003:  # Simple Packet Block (no timestamp)
+            if not interfaces:
+                raise ValueError("PCAPng Simple Packet Block precedes any Interface Description Block")
+            if len(body) < 4:
+                raise ValueError("Truncated PCAPng Simple Packet Block")
+            original_length = struct.unpack_from(endian + "I", body, 0)[0]
+            linktype, _units = interfaces[0]
+            if linktype in _PCAPNG_SUPPORTED_LINKTYPES:
+                data_length = min(original_length, len(body) - 4)
+                packet = parse_packet(body[4:4 + data_length], linktype, 0.0)
+                if packet is not None:
+                    yield packet
+
+        # All other block types (NRB, ISB, decryption secrets, custom blocks...) are skipped.
+        offset += block_length
+
+
+def iter_pcap_classic(data: bytes) -> Iterator[Packet]:
     """Yield supported packets from a classic micro/nanosecond PCAP buffer."""
 
     if len(data) < 24:
@@ -222,6 +327,15 @@ def iter_pcap(data: bytes) -> Iterator[Packet]:
         if packet is not None:
             yield packet
         offset = end
+
+
+def iter_pcap(data: bytes) -> Iterator[Packet]:
+    """Yield packets from either a classic PCAP or a PCAPng capture buffer."""
+
+    if len(data) >= 4 and data[:4] == b"\x0a\x0d\x0d\x0a":
+        yield from iter_pcapng(data)
+        return
+    yield from iter_pcap_classic(data)
 
 
 def _mean(values: list[float]) -> float:

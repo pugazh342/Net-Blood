@@ -19,8 +19,8 @@ data/*.db
 data/*.db-*
 .ai_nids_demo.db
 
-# Local configuration, captures, and datasets
-config.toml
+# Local configuration, captures, and datasets (anchored so .cargo/config.toml is tracked)
+/config.toml
 captures/
 datasets/
 

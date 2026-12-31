@@ -5,12 +5,14 @@ use actix_web::{get, post, web, HttpResponse};
 use serde::Deserialize;
 
 use alert_engine::Prediction;
-use nids_core::{Alert, FlowFeatures, FlowKey, FlowRecord};
+use nids_core::{FlowFeatures, FlowKey, FlowRecord};
 
 use crate::ml_client::{BatchPredictRequest, MlClient, PredictRequest, PredictionResponse};
 use crate::state::AppState;
 
-fn default_limit() -> usize { 100 }
+fn default_limit() -> usize {
+    100
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Pagination {
@@ -37,7 +39,8 @@ fn report_date_bound(value: Option<&String>, end: bool) -> Result<Option<i64>, S
         date.and_hms_milli_opt(23, 59, 59, 999)
     } else {
         date.and_hms_opt(0, 0, 0)
-    }.ok_or_else(|| "Invalid report date".to_string())?;
+    }
+    .ok_or_else(|| "Invalid report date".to_string())?;
     Ok(Some(datetime.and_utc().timestamp_millis()))
 }
 
@@ -54,6 +57,13 @@ fn protocol_number(value: Option<&String>) -> u8 {
         Some(value) if value == "ICMP" => 1,
         _ => 6,
     }
+}
+
+fn configured_interface() -> Option<String> {
+    std::env::var("AI_NIDS_INTERFACE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("NIDS_INTERFACE").ok().filter(|value| !value.trim().is_empty()))
 }
 
 fn flow_from_prediction(request: &PredictRequest, prediction: &PredictionResponse) -> Result<FlowRecord, String> {
@@ -95,16 +105,23 @@ fn persist_prediction(state: &AppState, request: &PredictRequest, prediction: &P
         is_attack: prediction.is_attack,
     };
     state.generator.process(&record, &ml_prediction).map_err(|error| error.to_string())?;
-    state.record_flow(record);
     Ok(())
+}
+
+fn csv_cell(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
 }
 
 #[get("/api/health")]
 pub async fn health(state: web::Data<AppState>) -> HttpResponse {
     HttpResponse::Ok().json(serde_json::json!({
         "status": "healthy",
-        "version": "1.0.0",
-        "engine": "ai-nids",
+        "version": "1.1.0",
+        "engine": "ai-nids-rust-bridge",
         "capture_status": if state.capturing.load(Ordering::Relaxed) { "active" } else { "stopped" },
         "model_source": std::env::var("AI_NIDS_MODEL_SOURCE").unwrap_or_else(|_| "python-api".to_string()),
     }))
@@ -112,22 +129,27 @@ pub async fn health(state: web::Data<AppState>) -> HttpResponse {
 
 #[get("/api/interfaces")]
 pub async fn interfaces() -> HttpResponse {
-    HttpResponse::Ok().json(serde_json::json!([
-        {"name": "eth0", "status": "up", "type": "Ethernet", "speed": "1 Gbps"},
-        {"name": "wlan0", "status": "up", "type": "Wireless", "speed": "802.11ac"},
-    ]))
+    match configured_interface() {
+        Some(name) => HttpResponse::Ok().json(serde_json::json!([
+            {"name": name, "status": "up", "type": "Configured capture interface", "speed": "N/A"}
+        ])),
+        // The bridge process does not own a capture device; the capture_engine does.
+        None => HttpResponse::Ok().json(serde_json::json!([])),
+    }
 }
 
 #[post("/api/start")]
 pub async fn start_capture(state: web::Data<AppState>) -> HttpResponse {
     state.capturing.store(true, Ordering::Relaxed);
-    HttpResponse::Ok().json(serde_json::json!({"status": "started", "capture_status": "active", "interface": "eth0"}))
+    let interface = configured_interface().unwrap_or_else(|| "unmanaged".to_string());
+    HttpResponse::Ok().json(serde_json::json!({"status": "started", "capture_status": "active", "interface": interface}))
 }
 
 #[post("/api/stop")]
 pub async fn stop_capture(state: web::Data<AppState>) -> HttpResponse {
     state.capturing.store(false, Ordering::Relaxed);
-    HttpResponse::Ok().json(serde_json::json!({"status": "stopped", "capture_status": "stopped", "interface": "eth0"}))
+    let interface = configured_interface().unwrap_or_else(|| "unmanaged".to_string());
+    HttpResponse::Ok().json(serde_json::json!({"status": "stopped", "capture_status": "stopped", "interface": interface}))
 }
 
 #[get("/api/stats")]
@@ -142,31 +164,27 @@ pub async fn live_stats(state: web::Data<AppState>) -> HttpResponse {
 
 #[get("/api/flows/recent")]
 pub async fn recent_flows(state: web::Data<AppState>, query: web::Query<Pagination>) -> HttpResponse {
-    let flows = state.flows.read().map(|flows| {
-        flows.iter().rev().skip(query.offset).take(query.limit.min(1000)).cloned().collect::<Vec<FlowRecord>>()
-    }).unwrap_or_default();
-    HttpResponse::Ok().json(flows)
+    match state.generator.database().get_recent_flows(query.limit.min(1000), query.offset, None) {
+        Ok(flows) => HttpResponse::Ok().json(flows),
+        Err(error) => HttpResponse::InternalServerError().json(serde_json::json!({"detail": error.to_string()})),
+    }
 }
 
 #[get("/api/flows")]
 pub async fn list_flows(state: web::Data<AppState>, query: web::Query<Pagination>) -> HttpResponse {
-    let flows = state.flows.read().map(|flows| {
-        flows.iter().rev()
-            .filter(|flow| query.label.as_ref().map(|label| label == "All" || flow.label.as_deref() == Some(label.as_str())).unwrap_or(true))
-            .skip(query.offset)
-            .take(query.limit.min(1000))
-            .cloned()
-            .collect::<Vec<FlowRecord>>()
-    }).unwrap_or_default();
-    HttpResponse::Ok().json(flows)
+    let label = query.label.as_deref();
+    match state.generator.database().get_recent_flows(query.limit.min(1000), query.offset, label) {
+        Ok(flows) => HttpResponse::Ok().json(flows),
+        Err(error) => HttpResponse::InternalServerError().json(serde_json::json!({"detail": error.to_string()})),
+    }
 }
 
 #[get("/api/flows/{id}")]
 pub async fn flow_by_id(state: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
-    let flow = state.flows.read().ok().and_then(|flows| flows.iter().find(|flow| flow.flow_id.as_str() == id.as_str()).cloned());
-    match flow {
-        Some(flow) => HttpResponse::Ok().json(flow),
-        None => HttpResponse::NotFound().json(serde_json::json!({"detail": "Flow not found"})),
+    match state.generator.database().get_flow(id.as_str()) {
+        Ok(Some(flow)) => HttpResponse::Ok().json(flow),
+        Ok(None) => HttpResponse::NotFound().json(serde_json::json!({"detail": "Flow not found"})),
+        Err(error) => HttpResponse::InternalServerError().json(serde_json::json!({"detail": error.to_string()})),
     }
 }
 
@@ -180,16 +198,16 @@ pub async fn recent_alerts(state: web::Data<AppState>, query: web::Query<Paginat
 
 #[get("/api/alerts")]
 pub async fn list_alerts(state: web::Data<AppState>, query: web::Query<Pagination>) -> HttpResponse {
-    // The shared store currently returns the recent alert window. Filtering is
-    // applied at the API edge so the SQL schema stays compact and portable.
-    let mut alerts = match state.generator.database().get_recent_alerts(1000) {
+    // The shared store returns the recent alert window; severity filtering and
+    // pagination are applied at the API edge.
+    let mut alerts = match state.generator.database().get_recent_alerts(10_000) {
         Ok(alerts) => alerts,
         Err(error) => return HttpResponse::InternalServerError().json(serde_json::json!({"detail": error.to_string()})),
     };
     if let Some(severity) = query.severity.as_ref().filter(|severity| severity.as_str() != "ALL") {
         alerts.retain(|alert| alert.severity.to_string() == severity.as_str());
     }
-    let alerts: Vec<Alert> = alerts.into_iter().skip(query.offset).take(query.limit.min(1000)).collect();
+    let alerts: Vec<_> = alerts.into_iter().skip(query.offset).take(query.limit.min(1000)).collect();
     HttpResponse::Ok().json(alerts)
 }
 
@@ -210,6 +228,14 @@ pub async fn acknowledge_alert(state: web::Data<AppState>, id: web::Path<u64>) -
             _ => HttpResponse::InternalServerError().json(serde_json::json!({"detail": "Could not read acknowledged alert"})),
         },
         Ok(false) => HttpResponse::NotFound().json(serde_json::json!({"detail": "Alert not found"})),
+        Err(error) => HttpResponse::InternalServerError().json(serde_json::json!({"detail": error.to_string()})),
+    }
+}
+
+#[post("/api/alerts/ack-all")]
+pub async fn acknowledge_all(state: web::Data<AppState>) -> HttpResponse {
+    match state.generator.database().acknowledge_all() {
+        Ok(acknowledged) => HttpResponse::Ok().json(serde_json::json!({"acknowledged": acknowledged})),
         Err(error) => HttpResponse::InternalServerError().json(serde_json::json!({"detail": error.to_string()})),
     }
 }
@@ -259,6 +285,23 @@ pub async fn predict_batch(
     HttpResponse::Ok().json(predictions)
 }
 
+#[get("/api/model")]
+pub async fn model_info() -> HttpResponse {
+    HttpResponse::Ok().json(serde_json::json!({
+        "model_source": std::env::var("AI_NIDS_MODEL_SOURCE").unwrap_or_else(|_| "python-api".to_string()),
+        "inference_engine_url": std::env::var("AI_ENGINE_URL").unwrap_or_else(|_| "http://127.0.0.1:8001".to_string()),
+        "bridge": "rust-actix",
+        "note": "Model artifacts are loaded by the Python inference service; the bridge forwards the 54-feature vector.",
+    }))
+}
+
+#[post("/api/capture/pcap")]
+pub async fn capture_pcap_unavailable() -> HttpResponse {
+    HttpResponse::NotImplemented().json(serde_json::json!({
+        "detail": "PCAP upload is served by the Python inference service at /api/capture/pcap. The Rust bridge ingests extracted 54-feature flows via /api/predict; use capture_engine for live/Npcap or offline PCAP capture."
+    }))
+}
+
 #[get("/api/report")]
 pub async fn report(state: web::Data<AppState>, query: web::Query<ReportQuery>) -> HttpResponse {
     if query.format.as_deref().is_some_and(|format| format != "csv") {
@@ -275,16 +318,27 @@ pub async fn report(state: web::Data<AppState>, query: web::Query<ReportQuery>) 
     if start.zip(end).is_some_and(|(start, end)| start > end) {
         return HttpResponse::BadRequest().json(serde_json::json!({"detail": "Report start date must not be after end date"}));
     }
-    let alerts = match state.generator.database().get_recent_alerts(1000) {
+    let alerts = match state.generator.database().get_recent_alerts(100_000) {
         Ok(alerts) => alerts,
         Err(error) => return HttpResponse::InternalServerError().json(serde_json::json!({"detail": error.to_string()})),
     };
-    let mut csv = "id,timestamp,severity,source,destination,attack_type,confidence,acknowledged\n".to_string();
+    let mut csv = String::from("id,timestamp,severity,source,destination,attack_type,confidence,acknowledged\n");
     for alert in alerts.into_iter().filter(|alert| {
         start.map_or(true, |start| alert.timestamp >= start as u64)
             && end.map_or(true, |end| alert.timestamp <= end as u64)
     }) {
-        csv.push_str(&format!("{},{},{},{},{}:{},{},{},{}\n", alert.id, alert.timestamp, alert.severity, alert.src_ip, alert.dst_ip, alert.dst_port, alert.attack_type, alert.confidence, alert.acknowledged));
+        let destination = format!("{}:{}", alert.dst_ip, alert.dst_port);
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{}\n",
+            alert.id,
+            alert.timestamp,
+            csv_cell(&alert.severity.to_string()),
+            csv_cell(&alert.src_ip),
+            csv_cell(&destination),
+            csv_cell(&alert.attack_type),
+            alert.confidence,
+            alert.acknowledged
+        ));
     }
     HttpResponse::Ok()
         .content_type("text/csv")

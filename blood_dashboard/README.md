@@ -16,7 +16,7 @@ blood build ai_nids.dashboard.root \
   --emit cdylib --target wasm32-unknown-unknown
 ```
 
-Blood is early pre-alpha and has no backward-compatibility guarantee before 1.0. The compiler and asset hosts were unavailable in the development sandbox, so this source has not been compiler-verified here. The React dashboard does not require Blood and uses the same REST contract.
+Blood is early pre-alpha and has no backward-compatibility guarantee before 1.0. The package is type-checked, tested, and built to WASM by the repository's CI workflow using Blood 0.0.25; locally you need that toolchain plus `wasm-ld`. The React dashboard does not require Blood and uses the same REST contract.
 
 ## Dashboard modules
 

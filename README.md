@@ -1,294 +1,342 @@
-# AI-NIDS · NetBlood
+# Net-Blood AI-NIDS / NIPS
 
-**AI-Powered Network Intrusion Detection System** — a cross-platform, real-time network security pipeline built around Rust, Python machine learning, SQLite, a REST API, and a Blood/WebAssembly dashboard source.
+Net-Blood is an AI-powered Network Intrusion Detection and Prevention platform built as a hybrid Rust + Python + React system.
 
-AI-NIDS captures network flows, extracts a stable 54-feature vector, classifies traffic into eight categories, combines ML predictions with deterministic detection rules, persists alerts, and presents a live security-operations dashboard.
+It combines:
+- **Rust** for packet capture, flow aggregation, rule/alert processing, and enforcement primitives
+- **Python (FastAPI)** for ML inference, reference PCAP parsing, IPS/inline orchestration, enterprise control plane, MLOps, and ops/forensics APIs
+- **React (Vite)** for the operator dashboard
 
-> **Development preview:** the checked-in demo API uses a small synthetic dataset so every screen can be explored without downloading CICIDS2018. It is not a claim of production accuracy. Train and evaluate a model on your own authorized dataset before operational use.
+> **Project status:** Phases 1–5 delivered as working foundations in this repository (see roadmap/status below). Safe defaults are preserved: detection-first, dry-run enforcement, and opt-in enterprise features.
 
-## Features
+---
 
-- Rust live packet capture through **libpcap on Linux** and **Npcap on Windows** (native toolchain required)
-- Offline `.pcap` replay in both the Rust engine and the dependency-free Python reference API
-- Safe Ethernet, IPv4/IPv6, TCP, UDP, and ICMP parsing in the Python reference; Rust currently targets IPv4
-- Bidirectional flow aggregation with a shared 54-value feature contract
-- Python inference with **XGBoost**, optional **TensorFlow DNN**, and an autoencoder for zero-day anomaly detection
-- Deterministic Python reference rules plus independent Rust rules for SYN floods, port scans, data exfiltration, brute force, DDoS volume, slow DoS, and botnet behavior
-- Composite ML/rule scoring with `LOW`, `MEDIUM`, `HIGH`, and `CRITICAL` severity
-- SQLite flow and alert storage, acknowledgement, filtering, and statistics
-- Actix-web REST API bridge
-- Responsive real-time dashboard: overview, traffic, alerts, attack map, reports, and system health
-- Blood dashboard source targeting WebAssembly
+## Key capabilities
+
+### Detection (NIDS)
+- CICIDS2017-aligned 54-feature flow schema
+- Deterministic rule-based detection + ML inference path
+- PCAP/PCAPng reference parsing in Python (stdlib `struct`) and PCAP/PCAPng parsing in Rust capture engine
+- SQLite-backed flow/alert storage
+- CSV alert export (`/api/report`)
+
+### Prevention (Phase 1, reactive IPS)
+- Policy-driven response plane with safe defaults (`mode=ids`, `adapter=dry-run`)
+- Allowlist/protected-target precedence
+- TTL blocklist, rate caps, and global kill-switch
+- Hash-chained append-only audit log
+- Cross-platform firewall adapters: dry-run, Linux `nftables`, Windows `netsh advfirewall` (only when explicitly configured)
+
+### Inline integration (Phase 2, Linux/NFQUEUE design)
+- Suricata EVE JSON ingestion into IPS policy engine
+- Staged/validated Suricata rule library (injection-safe rendering, duplicate-SID checks)
+- Config generators for `nftables` (fail-open `bypass`), `suricata.yaml` (NFQUEUE), Vector→NATS, and `suricatasc`
+- Rust `inline_verdict` fast-path crate (bounded parser/window/rule checks; defaults to passthrough/fail-open)
+- **Safety defaults:** inline disabled, dry-run enabled, fail-open, alert-only rules
+
+### Enterprise control plane (Phase 3, opt-in)
+- Disabled by default (`AI_NIDS_ENTERPRISE=1` required)
+- Tenant-scoped RBAC + local JWT (PBKDF2 password hashing) and RS256 OIDC/JWKS verification
+- Hashed scoped API keys (plaintext shown once)
+- Sensor fleet enrollment/heartbeat/commands/config release APIs
+- Tenant-scoped event bus (local + optional NATS/webhook sinks, fail-open)
+- SIEM export formatters/sinks (CEF, RFC5424 syslog, Splunk HEC, webhook, JSON file) with secret redaction/path guard
+- Hash-chained audit, backup/export/import
+- Postgres RLS schema + Docker Compose/Helm deployment artifacts
+
+### ML governance (Phase 4)
+- Model registry/provenance (version/source/artifact hash/metadata)
+- Deployment slots (`active` / `shadow` / `canary`) and canary flow-hash selection
+- Shadow comparison decision logging
+- Feedback capture, baseline snapshot, drift summary (label/confidence/feature-mean + PSI-like label drift)
+- Promote/rollback APIs
+
+### Ops / forensics (Phase 5)
+- Retention report/prune endpoints
+- Evidence bundle export with SHA256 manifest
+- Release manifest generator (SHA256 + optional HMAC signature)
+- Simple API load/smoke script
+
+---
 
 ## Architecture
 
 ```text
-Linux libpcap / Windows Npcap
-                    │
-                    ▼
-          Rust Capture Engine
-   packets → parser → flow aggregator → 54 features
-                    │ HTTP POST /api/predict
-                    ▼
-          Actix REST API Bridge
-                    │ forwarded feature vector
-                    ▼
-          Python AI Inference Engine
-       XGBoost · DNN · Autoencoder
-                    │ classification + confidence
-                    ▼
-          Rust Decision & Alert Engine
-       rules + composite score → SQLite
-                    │
-                    ▼
-       Actix REST API ↔ Blood WASM / web dashboard
+                        +---------------------------+
+                        |     React Dashboard       |
+                        |  Overview/Traffic/Alerts  |
+                        |  Prevention/Enterprise    |
+                        +-------------+-------------+
+                                      |
+                                      | HTTP (Vite proxy / CORS)
+                                      v
++-------------------+       +---------------------------+       +----------------------+
+| Rust capture      | flows | FastAPI (ai_engine.main)  |       | SQLite / ML artifacts|
+| engine (libpcap/  +------>+ predict/rules/store/IPS   +<----->+ flows alerts ips ... |
+| Npcap, pcap/ng)   |       | inline/enterprise/ml/ops  |       +----------------------+
++-------------------+       +-------------+-------------+
+                                          |
+                                          | optional / local adapters
+                                          v
+                           +-------------------------------+
+                           | nftables / netsh (opt-in)     |
+                           | Suricata EVE + NFQUEUE (opt)  |
+                           | NATS/webhook/SIEM sinks (opt) |
+                           +-------------------------------+
 ```
 
-## Repository map
+### Design principles
+- **Safe by default:** no host firewall mutation and no inline drops unless explicitly enabled.
+- **Fail-open for enforcement integrations:** detection path should not fail because an enforcement/export integration fails.
+- **Auditability:** IPS and enterprise actions are recorded with hash-chained audit logs.
+- **Separation of concerns:** detection, policy decision, enforcement adapter, and control plane are distinct layers.
+
+---
+
+## Repository layout
 
 ```text
-crates/nids_core/       Shared flow, alert, scoring, and feature types
-crates/capture_engine/  Rust packet capture, parser, aggregator, and API output
-crates/alert_engine/    Detection rules, decision engine, and SQLite storage
-crates/api_server/      Actix-web REST bridge and ML client
-ai_engine/              Python inference, PCAP reference parser, rules, SQLite store, and training
-blood_dashboard/        Experimental Blood/WebAssembly dashboard source and UI contract
-src/                    Runnable React development dashboard (not the compiled Blood UI)
-scripts/                Cross-platform Python launcher for npm commands
-tests/python/           PCAP, API, inference, rules, and training tests
-config.example.toml     Capture engine configuration example
+.
+├── ai_engine/                 # FastAPI app, ML inference, rules, store, PCAP parser, IPS/enterprise/MLOps/ops
+│   ├── ips/                   # IPS policy engine, adapters, inline Suricata/EVE integration, routes
+│   ├── enterprise/            # Auth/RBAC/store/bus/SIEM/control-plane service/routes (opt-in)
+│   ├── mlops.py               # Model registry/gating/drift/feedback
+│   ├── forensics.py           # Retention/evidence helpers
+│   └── main.py                # API entrypoint
+├── crates/
+│   ├── nids_core/             # Shared types
+│   ├── capture_engine/        # Rust packet capture + flow aggregation (pcap/pcapng)
+│   ├── alert_engine/          # Rule evaluation + alert storage
+│   ├── api_server/            # Rust Actix bridge
+│   ├── enforcement/           # IPS policy/blocklist/kill-switch/audit core
+│   ├── response_agent/        # Firewall adapters (dry-run/nftables/netsh)
+│   ├── inline_verdict/        # Inline verdict fast-path primitives
+│   └── suricata_connector/    # EVE parsing/rule/config/manager primitives
+├── src/                       # React dashboard
+├── deploy/                    # Postgres RLS schema, compose, Helm, control-plane Dockerfile
+├── scripts/                   # Dev/ops scripts (manifest, load test, dev launcher)
+├── tests/python/              # Python test suite
+├── docs/                      # Design/report/audit documents
+├── config.example.toml        # Capture engine config example
+└── README.md
 ```
 
-## Quick start · browser preview + demo API
+---
 
-Requirements: Node.js 20+, Python 3.11+, and a Python virtual environment.
+## Quick start
+
+### Prerequisites
+- **Python** 3.11 or 3.12 (recommended for pinned scientific dependencies)
+- **Node.js** 20+
+- **Rust** stable (for Rust components)
+- **Npcap/libpcap** only needed for live packet capture
+
+### 1) Python API (local demo)
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m venv .venv
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+# Linux/macOS
+# source .venv/bin/activate
+
 pip install -r requirements.txt
+python -m uvicorn ai_engine.main:app --host 127.0.0.1 --port 8000
+```
+
+API docs: `http://127.0.0.1:8000/docs`  
+Health: `http://127.0.0.1:8000/api/health`
+
+### 2) Frontend dashboard
+
+```bash
 npm install
-```
-
-Run the API in one terminal:
-
-```bash
-npm run api
-```
-
-Run the dashboard in another terminal:
-
-```bash
 npm run dev
 ```
 
-Open the Vite URL printed in the terminal (normally `http://localhost:5173`). The browser uses relative `/api` URLs; Vite proxies them to the API on port `8000`.
+Vite dev server: `http://127.0.0.1:5173` (proxies `/api` to `http://127.0.0.1:8000`).
 
-The default API seeds explicitly labelled synthetic demo data; its start/stop controls control that demo stream, not a live packet device. Use **Stop capture / Start capture**, acknowledge alerts, filter flows, open alert details, and export CSV reports. If the API is not running, the dashboard displays its built-in demo dataset and an offline notice.
-
-To analyze a real capture file you are authorized to test, upload it through the Python reference API:
+### 3) Run both (dev)
 
 ```bash
-curl -X POST --data-binary @captures/sample.pcap \
-  -H 'Content-Type: application/octet-stream' \
-  http://127.0.0.1:8000/api/capture/pcap
+npm run dev:all
 ```
 
-The response contains the number of extracted flows and their IDs. Flows are classified, persisted in SQLite, and passed through the deterministic rule engine. Live interface capture remains a Rust/libpcap or Npcap task.
+---
 
-### Production build of the browser preview
+## Configuration
 
+### Core API environment variables
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `AI_NIDS_API_KEY` | empty | Optional shared API key for `/api/*` (except `/api/health`) |
+| `AI_NIDS_CORS_ORIGINS` | `*` | Comma-separated CORS origins |
+| `AI_NIDS_RATE_LIMIT_PER_MIN` | `0` | Optional in-process rate limit (`0` disables) |
+| `AI_NIDS_DB_PATH` | local DB path | SQLite path (used by store/mlops where applicable) |
+| `AI_NIDS_MODEL_DIR` | `saved_models` | Model artifact directory |
+| `AI_NIDS_MODEL_TYPE` | `xgboost` | `xgboost` / `dnn` / `autoencoder` / `ensemble` |
+
+### IPS (Phase 1)
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `AI_NIDS_IPS_MODE` | `ids` | `ids` / `monitor` / `safe` (`ai` gated) |
+| `AI_NIDS_IPS_FIREWALL` | `dry-run` | `dry-run` / `nftables` / `netsh` |
+| `AI_NIDS_IPS_AUDIT_LOG` | unset | Optional IPS audit log path |
+| `AI_NIDS_IPS_PROTECTED` | local defaults | Comma-separated protected CIDRs/IPs |
+| `AI_NIDS_IPS_ALLOWLIST` | empty | Comma-separated allowlisted CIDRs/IPs |
+| `AI_NIDS_IPS_AI_MODE` | `0` | Must be `1` to allow `ai` mode |
+
+### Inline (Phase 2)
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `AI_NIDS_IPS_INLINE` | `0` | Enable inline integration logic |
+| `AI_NIDS_IPS_INLINE_DRY_RUN` | `1` | Keep inline decisions simulated |
+| `AI_NIDS_IPS_INLINE_FAIL_POLICY` | `open` | `open` (bypass) / `closed` |
+| `AI_NIDS_IPS_INLINE_QUEUE` | `0` | NFQUEUE number |
+| `AI_NIDS_EVE_PATH` | `/var/log/suricata/eve.json` | EVE file path (for generated configs) |
+
+### Enterprise control plane (Phase 3, opt-in)
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `AI_NIDS_ENTERPRISE` | `0` | Enables `/api/v1/enterprise/*` |
+| `AI_NIDS_JWT_SECRET` | empty | Local HS256 JWT signing secret (required for local login/JWT) |
+| `AI_NIDS_BOOTSTRAP_TOKEN` | empty | One-time platform bootstrap token |
+| `AI_NIDS_OIDC_ISSUER` | empty | OIDC issuer URL (RS256 JWKS discovery) |
+| `AI_NIDS_OIDC_AUDIENCE` | `netblood-api` | OIDC audience |
+| `AI_NIDS_ENTERPRISE_STORE` | `sqlite` | `sqlite` or `postgres` |
+| `AI_NIDS_PG_DSN` | empty | Postgres DSN (when store=postgres) |
+| `AI_NIDS_ENTERPRISE_DB` | `AI_NIDS_DB_PATH` | Enterprise SQLite path |
+| `AI_NIDS_NATS_URL` | empty | Optional NATS sink |
+| `AI_NIDS_EVENT_WEBHOOK_URL` | empty | Optional event webhook sink |
+| `AI_NIDS_SIEM_EXPORT_DIR` | empty | Constrain JSON-file SIEM export path |
+
+### MLOps / Ops
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `AI_NIDS_MLOPS_DB` | `AI_NIDS_DB_PATH` / memory | MLOps registry/feedback/decision DB |
+| `AI_NIDS_RELEASE_HMAC_KEY` | empty | Optional HMAC signature for release manifest script |
+
+---
+
+## API overview
+
+### Core
+- `GET /api/health`
+- `GET /api/stats`
+- `GET /api/alerts`
+- `GET /api/flows`
+- `POST /api/predict`
+- `POST /api/predict/batch`
+- `POST /api/ingest/pcap`
+- `GET /api/report`
+
+### IPS (Phase 1)
+- `GET /api/v1/ips/status`
+- `POST /api/v1/ips/mode`
+- `POST /api/v1/ips/kill-switch`
+- `GET/POST /api/v1/ips/policies`
+- `GET/POST/DELETE /api/v1/ips/allowlist`
+- `GET/POST/DELETE /api/v1/ips/blocklist`
+- `GET /api/v1/ips/decisions`
+- `GET /api/v1/ips/audit`
+
+### Inline (Phase 2)
+- `GET/POST /api/v1/ips/inline/status|config`
+- `GET/POST /api/v1/ips/inline/rules*` (list/upsert/stage/promote/toggle/action)
+- `POST /api/v1/ips/inline/eve` (NDJSON/JSON body ingestion)
+- `GET /api/v1/ips/inline/configs` (generated config previews)
+
+### ML governance (Phase 4)
+- `GET /api/v1/ml/status`
+- `GET/POST /api/v1/ml/models`
+- `POST /api/v1/ml/deployments`
+- `GET/POST /api/v1/ml/feedback`
+- `GET/POST /api/v1/ml/drift` and `/api/v1/ml/baseline`
+- `POST /api/v1/ml/promote/{model_id}` / `POST /api/v1/ml/rollback`
+- `GET /api/v1/ml/decisions`
+
+### Ops / forensics (Phase 5)
+- `GET /api/v1/ops/retention`
+- `POST /api/v1/ops/retention/prune`
+- `GET /api/v1/ops/evidence`
+
+### Enterprise control plane (Phase 3, opt-in)
+Mounted only when `AI_NIDS_ENTERPRISE=1`:
+- `/api/v1/enterprise/bootstrap*`, `/auth/login`, `/status`
+- tenants/users/api-keys
+- sensor-groups/sensors/heartbeat/commands/acks/config releases
+- integrations/reports/audit/events/backup
+
+---
+
+## Testing and verification
+
+### Python tests
 ```bash
-npm run build
-npm run preview
+# Windows
+.\.venv\Scripts\python.exe -m pytest tests/python -q
+
+# Linux/macOS
+.venv/bin/python -m pytest tests/python -q
 ```
 
-For a production deployment, serve `dist/` behind the same reverse proxy that forwards `/api` to the API service. Do not expose packet-capture administration without authentication and network access controls.
-
-## Rust services
-
-Install the Rust toolchain and the platform packet-capture dependency:
-
+### Frontend build
 ```bash
-# Ubuntu/Debian
-sudo apt install libpcap-dev pkg-config build-essential
-
-# macOS
-brew install libpcap
-```
-
-On Windows, install **Npcap** and the Npcap SDK, then use the Visual Studio Build Tools for Rust linking. Select an interface GUID such as `\\Device\\NPF_{...}` rather than `eth0`.
-
-```bash
-cargo build --release --workspace
-cargo test --workspace
-```
-
-### Run the API bridge
-
-```bash
-# Terminal 1: Python inference API (demo or trained model)
-uvicorn ai_engine.main:app --host 0.0.0.0 --port 8001
-
-# Terminal 2: Rust API bridge
-AI_ENGINE_URL=http://127.0.0.1:8001 \
-AI_NIDS_DB=data/ai_nids.db \
-cargo run -p api_server
-```
-
-The bridge listens on `0.0.0.0:8080`. Set `AI_NIDS_MODEL_SOURCE` to describe the loaded model in health responses.
-
-### Run packet capture
-
-```bash
-cp config.example.toml config.toml
-# Edit the interface and optional BPF expression. The default flow_endpoint is
-# http://127.0.0.1:8080/api/predict, which runs the full Rust pipeline.
-cargo run -p capture_engine -- config.toml
-```
-
-Capture normally requires administrator/root privileges. For offline analysis through the same bridge:
-
-```bash
-NIDS_PCAP_FILE=captures/sample.pcap \
-cargo run -p capture_engine -- config.toml
-```
-
-To send flows directly to the Python inference API without the Rust alert bridge, set `NIDS_FLOW_ENDPOINT=http://127.0.0.1:8001/predict`.
-
-The capture engine sends each completed flow with metadata and exactly 54 finite feature values:
-
-```json
-{
-  "flow_id": "10.0.0.1:1234-10.0.0.2:80",
-  "features": [0.0, 120.0],
-  "src_ip": "10.0.0.1",
-  "dst_ip": "10.0.0.2",
-  "src_port": 1234,
-  "dst_port": 80,
-  "protocol": "TCP",
-  "timestamp": 1735560000000
-}
-```
-
-The abbreviated `features` array above only illustrates the JSON shape; production requests contain all 54 values. The bridge forwards the feature vector to Python, then persists the flow and any resulting alert through the Rust alert engine and SQLite.
-
-## Python AI engine
-
-### Inference API
-
-```bash
-python3 -m ai_engine.main
-# or
-uvicorn ai_engine.main:app --host 0.0.0.0 --port 8000
-```
-
-The service exposes health, capture state, statistics, flows, alerts, PCAP replay, single/batch prediction, acknowledgement, model information, and CSV reporting. Interactive OpenAPI documentation is available at `/docs` when running the Python service directly. Prediction and PCAP ingestion persist flows and rule alerts; `/api/model` reports which artifacts are available.
-
-If `saved_models/scaler.pkl` and `saved_models/xgb_model.pkl` exist, XGBoost loads automatically. Set `AI_NIDS_MODEL_TYPE` to `dnn`, `autoencoder`, or `ensemble` to select the optional TensorFlow paths; the default is `xgboost`. Autoencoder inference requires `autoencoder.h5` and `autoencoder_threshold.json`. If no usable trained artifact is available, responses are explicitly labelled `demo-synthetic`.
-
-### Train on CICIDS2018
-
-Prepare a CSV containing the 54 columns listed in `ai_engine/train.py` and a `Label` column. Raw CICIDS2018 releases can use different optional column names. The preparation command derives the four subflow columns and common packet-size/ratio fields, validates the shared feature contract, and writes a separate CSV without modifying the source.
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python -m ai_engine.prepare_dataset \
-  --input datasets/CICIDS2018_raw.csv \
-  --output datasets/CICIDS2018_processed.csv
-.venv/bin/python -m ai_engine.train \
-  --dataset datasets/CICIDS2018_processed.csv \
-  --output saved_models
-```
-
-Do not commit the dataset or trained model artifacts. The trainer performs a 70/10/20 train/validation/test split (with a deterministic fallback for small datasets), writes dataset checksum and split metadata to `training.json`, and reports metrics only from the held-out test set. Unknown labels are rejected rather than silently mapped to ZeroDay.
-
-To include the optional TensorFlow DNN and autoencoder:
-
-```bash
-pip install -r requirements-ml.txt
-python3 -m ai_engine.train --dataset datasets/CICIDS2018_processed.csv
-```
-
-Training writes the scaler, XGBoost model, Random Forest baseline, optional DNN/autoencoder and threshold, `metrics.json`, `training.json`, and feature/class metadata. Evaluate on a held-out test set; do not report demo predictions or synthetic smoke metrics as CICIDS2018 accuracy.
-
-## Blood/WebAssembly dashboard
-
-The Blood package entry is in `blood_dashboard/src/main.blood`, with package metadata in `blood_dashboard/package.blood`. It contains typed dashboard scoring/severity logic, tests, and plain-value WASM exports; `blood_dashboard/UI_REFERENCE.md` records the full visual component contract. With the Blood 0.0.25 toolchain and `wasm-ld` installed, build it with:
-
-```bash
-cd blood_dashboard
-blood check .
-blood build ai_nids.dashboard.root \
-  -o dist/ai-nids-dashboard.wasm \
-  --cdylib --target wasm32-unknown-unknown
-```
-
-Blood is experimental in the project specification. The compiler and its release-asset host were unavailable in the development sandbox, so the Blood module has not been compiler-verified here. The React dashboard is included as a runnable browser preview and uses the same REST contract; it does not require the Blood compiler. Generated WASM artifacts should be produced by your release pipeline rather than committed blindly.
-
-## REST API
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | `/api/health` | Service and model health |
-| GET | `/api/interfaces` | Available capture interfaces |
-| POST | `/api/start` | Start capture |
-| POST | `/api/stop` | Stop capture |
-| GET | `/api/stats` | Aggregate statistics |
-| GET | `/api/stats/live` | Live stats and 60-point chart window |
-| GET | `/api/flows` | Paginated/filterable flows |
-| GET | `/api/flows/recent` | Recent flows |
-| GET | `/api/flows/{id}` | Flow detail |
-| GET | `/api/alerts` | Paginated/filterable alerts |
-| GET | `/api/alerts/recent` | Recent alerts |
-| GET | `/api/alerts/{id}` | Alert detail |
-| POST | `/api/alerts/{id}/ack` | Acknowledge an alert |
-| POST | `/api/alerts/ack-all` | Acknowledge all unacknowledged alerts |
-| POST | `/api/predict` | Classify and persist one 54-feature flow |
-| POST | `/api/predict/batch` | Classify and persist a batch of flows |
-| POST | `/api/capture/pcap` | Replay a PCAP body, extract flows, classify them, and persist alerts |
-| GET | `/api/model` | Report loaded model artifacts and demo status |
-| GET | `/api/report?format=csv&start=YYYY-MM-DD&end=YYYY-MM-DD` | Download a date-filtered alert CSV report |
-
-Prediction request:
-
-```json
-{
-  "flow_id": "flow_001",
-  "features": [0.0, 120.0, 80.0, 12000.0, 8000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-}
-```
-
-A valid request contains all 54 values. Invalid lengths and non-finite values receive a `400` response.
-
-## Testing
-
-```bash
-# Python unit and API integration tests (uses .venv when present)
-npm run test:python
-# or: .venv/bin/python -m pytest tests/python -q
-
-# Rust unit tests (requires Rust and libpcap/Npcap development files)
-cargo test --workspace --all-targets
-
-# Browser production build
 npm run build
 ```
 
-The `CI` workflow runs Python tests, the frontend production build, and Rust workspace tests on GitHub-hosted runners. Compiler diagnostics are published as a bounded PR comment when the Rust job fails.
+### Rust checks (workspace)
+```bash
+cargo check --workspace
+cargo test -p nids_core -p alert_engine -p api_server -p enforcement -p response_agent -p inline_verdict -p suricata_connector
+```
 
-Tests cover PCAP parsing and bidirectional flow extraction, the 54-feature contract, malformed input, deterministic rules, SQLite persistence, PCAP/API ingestion, DNN/autoencoder paths, dataset splitting, health, prediction validation, and alert acknowledgement.
+> Note: `capture_engine` runtime tests may be environment-sensitive on Windows/Npcap setups. Workspace compile/check and the other crate tests can still validate the Rust core.
 
-## Cross-platform and security notes
+---
 
-- The core design targets Linux x86_64/ARM64, Windows x86_64, and browser WebAssembly.
-- Live capture requires the native packet-capture library and elevated privileges.
-- This project is an **intrusion detection** system, not an active intrusion-prevention system.
-- IPv6 deep inspection, mobile support, production authentication, and IPS mode are future work.
-- CORS defaults to `*` for local development; set `AI_NIDS_CORS_ORIGINS` to a comma-separated allowlist and add authentication before internet deployment.
-- Only capture traffic on systems and networks you are authorized to test.
+## Security and safety notes
+
+- **Do not expose the API publicly without hardening.** Set `AI_NIDS_API_KEY`, restrict `AI_NIDS_CORS_ORIGINS`, and place behind a trusted reverse proxy.
+- **Enterprise mode is opt-in** and should be configured with strong `AI_NIDS_JWT_SECRET` / bootstrap token and/or OIDC.
+- **Inline blocking is opt-in.** Keep `dry-run` and fail-open defaults until validated in a lab/staging environment.
+- **Windows inline NFQUEUE is not supported.** Windows enforcement is reactive (`netsh` adapter) when explicitly enabled.
+- **Release signing:** the provided manifest script supports SHA256 + optional HMAC; use Sigstore/cosign or ed25519 in CI for production-grade signing.
+
+---
+
+## Deployment references
+
+- Enterprise Postgres RLS schema: `deploy/postgres/001_init.sql`
+- Compose reference: `deploy/compose/docker-compose.enterprise.yml`
+- Helm chart: `deploy/helm/netblood/`
+- Control-plane Dockerfile: `deploy/control-plane/Dockerfile`
+
+---
+
+## Documentation
+
+- `PROJECT_REPORT.md` / `PROJECT_REPORT.pdf` — project report (Phases 1–5)
+- `docs/ENTERPRISE_NIDS_NIPS_DESIGN.md` / `.pdf` — architecture and roadmap/design
+- `docs/AUDIT_TEST_REPORT.md` / `.pdf` — audit/test report
+- `config.example.toml` — capture engine config example
+
+---
+
+## Known limitations
+
+- No live NFQUEUE/Suricata production drop-path was executed in this development sandbox.
+- No real Postgres/NATS cluster runtime validation was executed in this development sandbox.
+- `capture_engine` runtime tests can fail on some Windows/Npcap environments due to external DLL/runtime issues.
+- Postgres enterprise backend includes factory/RLS schema/entrypoint; full CRUD parity and real DB integration tests remain production-hardening work.
+
+---
 
 ## License
 
-MIT — see `LICENSE`.
+No license file is currently included in this repository. Add a `LICENSE` file before external distribution.

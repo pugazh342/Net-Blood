@@ -1,0 +1,5 @@
+# Prefer dependency versions compatible with the workspace rust-version instead
+# of always selecting the newest (which may require a newer compiler). This keeps
+# fresh `cargo build`/`cargo test` runs working on the declared toolchain.
+[resolver]
+incompatible-rust-versions = "fallback"

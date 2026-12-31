@@ -1,0 +1,14 @@
+[package]
+name = "suricata_connector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+enforcement = { path = "../enforcement" }
+inline_verdict = { path = "../inline_verdict" }
+response_agent = { path = "../response_agent" }
+serde = { workspace = true }
+serde_json = { workspace = true }

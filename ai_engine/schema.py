@@ -42,26 +42,47 @@ assert FEATURE_COUNT == 54
 # CICIDS2018 uses several attack-family labels. The normalized aliases also
 # accept the eight output names when preparing an already-projected dataset.
 ATTACK_MAP = {
+    # Benign
     "benign": 0,
+    # DoS family (CICIDS2017 names + simplified aliases + published CICIDS2018 labels)
     "dos": 1,
     "dos hulk": 1,
     "dos goldeneye": 1,
     "dos slowloris": 1,
     "dos slowhttptest": 1,
+    "dos attacks-hulk": 1,
+    "dos attacks-goldeneye": 1,
+    "dos attacks-slowloris": 1,
+    "dos attacks-slowhttptest": 1,
+    # DDoS family
     "ddos": 2,
+    "ddos attack-hoic": 2,
+    "ddos attack-loic-udp": 2,
+    "ddos attacks-loic-http": 2,
+    # Port scan
     "portscan": 3,
     "port scan": 3,
+    # Brute force (CICIDS2017 Patator names, simplified, and CICIDS2018 names)
     "ftp-patator": 4,
     "ssh-patator": 4,
+    "ftp-bruteforce": 4,
+    "ssh-bruteforce": 4,
     "bruteforce": 4,
     "brute force": 4,
+    # Web attacks
     "web attack - brute force": 5,
     "web attack - xss": 5,
     "web attack - sql injection": 5,
+    "brute force -web": 5,
+    "brute force -xss": 5,
+    "sql injection": 5,
     "webattack": 5,
+    # Botnet
     "bot": 6,
     "botnet": 6,
+    # Infiltration / zero-day (includes the published dataset's "Infilteration" typo)
     "infiltration": 7,
+    "infilteration": 7,
     "zeroday": 7,
 }
 

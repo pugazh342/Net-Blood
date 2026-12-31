@@ -3,10 +3,39 @@ use std::sync::Mutex;
 use anyhow::Result;
 use nids_core::{Alert, AlertSeverity, FlowRecord};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use serde_json::json;
 
 pub struct Database {
     connection: Mutex<Connection>,
+}
+
+/// Python/React-compatible flow representation. The Python service returns the
+/// raw columns plus `attack_type`/`packets`/`bytes`/`duration` aliases; this row
+/// mirrors that shape (including a bare JSON feature array) so both backends
+/// drive the same dashboard.
+#[derive(Debug, Serialize)]
+pub struct FlowRow {
+    pub id: i64,
+    pub flow_id: String,
+    pub timestamp: i64,
+    pub src_ip: String,
+    pub dst_ip: String,
+    pub src_port: i64,
+    pub dst_port: i64,
+    pub protocol: String,
+    pub flow_duration: i64,
+    pub bytes_total: i64,
+    pub packets_total: i64,
+    pub label: Option<String>,
+    pub confidence: Option<f64>,
+    pub threat_level: Option<String>,
+    pub features: Vec<f64>,
+    // Aliases consumed by the React dashboard and CSV export.
+    pub attack_type: Option<String>,
+    pub packets: i64,
+    pub bytes: i64,
+    pub duration: i64,
 }
 
 impl Database {
@@ -19,6 +48,21 @@ impl Database {
              PRAGMA temp_store=MEMORY;",
         )?;
         connection.execute_batch(include_str!("schema.sql"))?;
+
+        // Backfill the optional flow_id column for databases created by older
+        // Rust builds (the original schema omitted it; the Python store has it).
+        let mut columns = Vec::new();
+        {
+            let mut statement = connection.prepare("PRAGMA table_info(flows)")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+            for column in rows {
+                columns.push(column?);
+            }
+        }
+        if !columns.iter().any(|column| column == "flow_id") {
+            connection.execute_batch("ALTER TABLE flows ADD COLUMN flow_id TEXT;")?;
+        }
+
         Ok(Self { connection: Mutex::new(connection) })
     }
 
@@ -26,13 +70,14 @@ impl Database {
         let connection = self.connection.lock().map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
         connection.execute(
             "INSERT INTO flows (timestamp, src_ip, dst_ip, src_port, dst_port, protocol,
-             flow_duration, bytes_total, packets_total, label, confidence, threat_level, features)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+             flow_duration, bytes_total, packets_total, label, confidence, threat_level, features, flow_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![
                 flow.timestamp as i64, flow.src_ip.as_str(), flow.dst_ip.as_str(), flow.src_port, flow.dst_port,
                 flow.protocol.as_str(), flow.features.get(0) as i64, flow.features.total_bytes() as i64,
                 flow.features.total_packets() as i64, flow.label.as_deref(), flow.confidence,
                 flow.threat_level.as_deref(), serde_json::to_string(&flow.features.values)?,
+                flow.flow_id.as_str(),
             ],
         )?;
         Ok(connection.last_insert_rowid())
@@ -55,7 +100,7 @@ impl Database {
 
     pub fn get_recent_alerts(&self, limit: usize) -> Result<Vec<Alert>> {
         let connection = self.connection.lock().map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
-        let mut statement = connection.prepare("SELECT * FROM alerts ORDER BY timestamp DESC LIMIT ?1")?;
+        let mut statement = connection.prepare("SELECT * FROM alerts ORDER BY timestamp DESC, id DESC LIMIT ?1")?;
         let rows = statement.query_map(params![limit as i64], row_to_alert)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -96,6 +141,110 @@ impl Database {
             "active_alerts": unacknowledged,
         }))
     }
+
+    pub fn critical_unack_count(&self) -> Result<i64> {
+        let connection = self.connection.lock().map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
+        Ok(connection.query_row(
+            "SELECT COUNT(*) FROM alerts WHERE acknowledged = 0 AND severity = 'CRITICAL'",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Sum packets/bytes for flows at or after `since_ms` (dashboard throughput window).
+    pub fn flow_volume_since(&self, since_ms: i64) -> Result<(i64, i64)> {
+        let connection = self.connection.lock().map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
+        let (packets, bytes) = connection.query_row(
+            "SELECT COALESCE(SUM(packets_total), 0), COALESCE(SUM(bytes_total), 0)
+             FROM flows WHERE timestamp >= ?1",
+            params![since_ms],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((packets, bytes))
+    }
+
+    pub fn get_recent_flows(&self, limit: usize, offset: usize, label: Option<&str>) -> Result<Vec<FlowRow>> {
+        let connection = self.connection.lock().map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
+        let mut flows = Vec::new();
+        match label {
+            Some(label) if label != "All" => {
+                let mut statement = connection.prepare(
+                    "SELECT * FROM flows WHERE label = ?1 ORDER BY timestamp DESC, id DESC LIMIT ?2 OFFSET ?3",
+                )?;
+                let rows = statement.query_map(
+                    params![label, limit as i64, offset as i64],
+                    row_to_flow,
+                )?;
+                for row in rows {
+                    flows.push(row?);
+                }
+            }
+            _ => {
+                let mut statement = connection.prepare(
+                    "SELECT * FROM flows ORDER BY timestamp DESC, id DESC LIMIT ?1 OFFSET ?2",
+                )?;
+                let rows = statement.query_map(params![limit as i64, offset as i64], row_to_flow)?;
+                for row in rows {
+                    flows.push(row?);
+                }
+            }
+        }
+        Ok(flows)
+    }
+
+    pub fn get_flow(&self, id_or_flow_id: &str) -> Result<Option<FlowRow>> {
+        let connection = self.connection.lock().map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
+        if let Some(flow) = connection
+            .query_row(
+                "SELECT * FROM flows WHERE flow_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![id_or_flow_id],
+                row_to_flow,
+            )
+            .optional()?
+        {
+            return Ok(Some(flow));
+        }
+        if let Ok(id) = id_or_flow_id.parse::<i64>() {
+            return Ok(connection
+                .query_row("SELECT * FROM flows WHERE id = ?1", params![id], row_to_flow)
+                .optional()?);
+        }
+        Ok(None)
+    }
+}
+
+fn row_to_flow(row: &rusqlite::Row<'_>) -> rusqlite::Result<FlowRow> {
+    let id: i64 = row.get("id")?;
+    let stored_flow_id: Option<String> = row.get("flow_id")?;
+    let flow_id = stored_flow_id.unwrap_or_else(|| id.to_string());
+    let packets_total: i64 = row.get("packets_total")?;
+    let bytes_total: i64 = row.get("bytes_total")?;
+    let flow_duration: i64 = row.get("flow_duration")?;
+    let label: Option<String> = row.get("label")?;
+    let features_json: String = row.get("features")?;
+    let features: Vec<f64> = serde_json::from_str(&features_json).unwrap_or_default();
+
+    Ok(FlowRow {
+        id,
+        flow_id,
+        timestamp: row.get("timestamp")?,
+        src_ip: row.get("src_ip")?,
+        dst_ip: row.get("dst_ip")?,
+        src_port: row.get("src_port")?,
+        dst_port: row.get("dst_port")?,
+        protocol: row.get("protocol")?,
+        flow_duration,
+        bytes_total,
+        packets_total,
+        label: label.clone(),
+        confidence: row.get("confidence")?,
+        threat_level: row.get("threat_level")?,
+        features,
+        attack_type: label,
+        packets: packets_total,
+        bytes: bytes_total,
+        duration: flow_duration,
+    })
 }
 
 fn row_to_alert(row: &rusqlite::Row<'_>) -> rusqlite::Result<Alert> {

@@ -1,20 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from './icons.jsx';
-import { api, downloadText } from './api.js';
+import { api, authHeaders, downloadText } from './api.js';
 import { AlertDrawer, IconButton, StatusDot, Toast } from './components.jsx';
 import { fallbackAlerts, fallbackFlows, fallbackInterfaces, fallbackStats } from './demoData.js';
+import PreventionPage from './IpsPage.jsx';
+import EnterprisePage from './EnterprisePage.jsx';
 import { AlertsPage, AttackMapPage, OverviewPage, ReportsPage, SystemPage, TrafficPage } from './pages.jsx';
 
 const navigation = [
   { id: 'overview', label: 'Overview', icon: 'layout', group: 'MONITOR' },
   { id: 'traffic', label: 'Traffic analysis', icon: 'activity', group: 'MONITOR' },
   { id: 'alerts', label: 'Alerts center', icon: 'alert', group: 'MONITOR' },
+  { id: 'prevention', label: 'Prevention / IPS', icon: 'shield', group: 'PROTECT' },
+  { id: 'enterprise', label: 'Enterprise', icon: 'lock', group: 'PROTECT' },
   { id: 'map', label: 'Attack map', icon: 'map', group: 'ANALYZE' },
   { id: 'reports', label: 'Reports', icon: 'file', group: 'ANALYZE' },
 ];
 
+const navGroups = ['MONITOR', 'PROTECT', 'ANALYZE'];
 const validPages = new Set([...navigation.map((item) => item.id), 'system']);
-const pageLabels = { overview: 'Overview', traffic: 'Traffic analysis', alerts: 'Alerts center', map: 'Attack map', reports: 'Reports', system: 'System health' };
+const pageLabels = { overview: 'Overview', traffic: 'Traffic analysis', alerts: 'Alerts center', prevention: 'Prevention / IPS', enterprise: 'Enterprise control plane', map: 'Attack map', reports: 'Reports', system: 'System health' };
 
 function pageFromHash() {
   const page = window.location.hash.replace('#/', '').replace('#', '');
@@ -151,7 +156,7 @@ export default function App() {
     if (start) params.set('start', start);
     if (end) params.set('end', end);
     try {
-      const response = await fetch(`/api/report?${params.toString()}`);
+      const response = await fetch(`/api/report?${params.toString()}`, { headers: { ...authHeaders() } });
       if (!response.ok) throw new Error(`Report request failed (${response.status})`);
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
@@ -176,6 +181,8 @@ export default function App() {
     switch (page) {
       case 'traffic': return <TrafficPage stats={stats} flows={flows} onExportFlows={exportFlows} initialQuery={trafficQuery} />;
       case 'alerts': return <AlertsPage alerts={alerts} onSelectAlert={setSelectedAlert} onAcknowledge={acknowledge} onAcknowledgeAll={acknowledgeAll} onExportAlerts={exportAlerts} />;
+      case 'prevention': return <PreventionPage onToast={showToast} />;
+      case 'enterprise': return <EnterprisePage onToast={showToast} />;
       case 'map': return <AttackMapPage alerts={alerts} stats={stats} />;
       case 'reports': return <ReportsPage stats={stats} alerts={alerts} onExportReport={exportReport} />;
       case 'system': return <SystemPage stats={stats} interfaces={interfaces} apiOnline={apiOnline} />;
@@ -193,7 +200,7 @@ export default function App() {
         </div>
         <div className="sidebar-caption">WORKSPACE</div>
         <nav className="sidebar-nav">
-          {['MONITOR', 'ANALYZE'].map((group) => <div className="nav-group" key={group}><div className="nav-group-label">{group}</div>{navigation.filter((item) => item.group === group).map((item) => <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} /><span>{item.label}</span>{item.id === 'alerts' && activeAlerts > 0 && <em>{activeAlerts}</em>}{page === item.id && <i className="nav-active-line" />}</button>)}</div>)}
+          {navGroups.map((group) => <div className="nav-group" key={group}><div className="nav-group-label">{group}</div>{navigation.filter((item) => item.group === group).map((item) => <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => navigate(item.id)}><Icon name={item.icon} size={19} /><span>{item.label}</span>{item.id === 'alerts' && activeAlerts > 0 && <em>{activeAlerts}</em>}{page === item.id && <i className="nav-active-line" />}</button>)}</div>)}
         </nav>
         <div className="sidebar-spacer" />
         <div className="sidebar-system-card"><div className="sidebar-system-heading"><span>SYSTEM STATUS</span><StatusDot pulse={capturing} /></div><strong><Icon name="shield" size={16} /> {stats?.data_source === 'synthetic-demo' ? 'AI-NIDS demo workspace' : 'AI-NIDS protected'}</strong><p>{stats?.data_source === 'synthetic-demo' ? 'Synthetic data stream' : capturing ? 'Capture engine active' : 'Capture engine paused'}</p><div className="sidebar-system-meta"><span>{stats?.data_source === 'synthetic-demo' ? 'Python demo' : 'Python API'}</span><span className="online-text">{apiOnline ? 'ONLINE' : 'OFFLINE'}</span></div><div className="sidebar-system-meta"><span>AI inference</span><span className="online-text">{stats?.model_source === 'demo-synthetic' ? 'DEMO' : 'ONLINE'}</span></div></div>
@@ -214,7 +221,7 @@ export default function App() {
         </header>
         {!apiOnline && <div className="offline-banner"><Icon name="alert" size={16} /><span>API offline — showing the built-in demo dataset.</span><button onClick={() => loadData(true)}>Retry connection</button></div>}
         <main className="main-content">{renderPage()}</main>
-        <footer className="app-footer"><span>AI-NIDS · AI-Powered Network Intrusion Detection System</span><span><Icon name="lock" size={13} /> Local-first security operations</span></footer>
+        <footer className="app-footer"><span>Net-Blood · NIDS + NIPS Intrusion Detection &amp; Prevention</span><span><Icon name="lock" size={13} /> Local-first security operations</span></footer>
       </div>
       <AlertDrawer alert={selectedAlert} onClose={() => setSelectedAlert(null)} onAcknowledge={acknowledge} />
       <Toast message={toast} onClose={() => setToast('')} />

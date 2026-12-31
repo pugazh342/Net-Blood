@@ -67,17 +67,34 @@ def severity_for_score(score: float) -> str:
     return "LOW"
 
 
+SEVERITY_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+
+
+def max_severity(left: str, right: str) -> str:
+    """Return the more severe of two severity labels."""
+
+    return left if SEVERITY_RANK.get(left, 0) >= SEVERITY_RANK.get(right, 0) else right
+
+
 def decide(features: list[float], prediction: dict[str, Any]) -> dict[str, Any]:
-    """Combine ML confidence and rule evidence using the 70/30 contract."""
+    """Combine ML confidence and rule evidence using the 70/30 contract.
+
+    The numeric composite keeps the documented 70/30 weighting, but a matched
+    deterministic rule also acts as a severity floor so that a high-severity rule
+    is not downgraded to LOW merely because the ML model is benign/uncertain.
+    """
 
     rule = evaluate_rules(features)
     ml_score = float(prediction["confidence"]) if prediction["is_attack"] else 0.0
     rule_score = rule.score if rule else 0.0
     composite = ml_score * 0.7 + rule_score * 0.3
+    severity = severity_for_score(composite)
+    if rule is not None:
+        severity = max_severity(severity, rule.severity)
     return {
         "rule": rule,
         "composite_score": composite,
-        "severity": severity_for_score(composite),
+        "severity": severity,
     }
 
 
@@ -85,7 +102,8 @@ def alert_for_prediction(features: list[float], prediction: dict[str, Any]) -> d
     """Build an alert payload, or return None for a benign flow with no rule."""
 
     decision = decide(features, prediction)
-    rule = decision["rule"]
+    deterministic_rule = decision["rule"]
+    rule = deterministic_rule
     if not prediction["is_attack"] and rule is None:
         return None
     if rule is None:
@@ -96,11 +114,24 @@ def alert_for_prediction(features: list[float], prediction: dict[str, Any]) -> d
             float(prediction["confidence"]),
             f'ML classified flow as {prediction["attack_type"]}',
         )
+
+    ml_confidence = float(prediction["confidence"])
+    if deterministic_rule is not None:
+        # A real rule fired. When the ML model agrees, corroborate its confidence
+        # with the rule strength; when the model says benign, the rule's own score
+        # is the meaningful detection confidence (not the benign-class probability).
+        if prediction["is_attack"]:
+            confidence = max(ml_confidence, deterministic_rule.score)
+        else:
+            confidence = deterministic_rule.score
+    else:
+        confidence = ml_confidence
+
     return {
         "rule_name": rule.name,
         "severity": decision["severity"],
         "attack_type": prediction["attack_type"] if prediction["is_attack"] else rule.attack_type,
-        "confidence": float(prediction["confidence"]),
+        "confidence": confidence,
         "description": rule.description,
         "composite_score": decision["composite_score"],
     }

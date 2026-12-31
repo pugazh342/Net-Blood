@@ -1,0 +1,13 @@
+[package]
+name = "inline_verdict"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+alert_engine = { path = "../alert_engine" }
+enforcement = { path = "../enforcement" }
+nids_core = { path = "../nids_core" }
+serde = { workspace = true }
+serde_json = { workspace = true }

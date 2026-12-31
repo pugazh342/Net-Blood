@@ -4,12 +4,17 @@ members = [
     "crates/capture_engine",
     "crates/alert_engine",
     "crates/api_server",
+    "crates/enforcement",
+    "crates/response_agent",
+    "crates/inline_verdict",
+    "crates/suricata_connector",
 ]
 resolver = "2"
 
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
+rust-version = "1.95"
 license = "MIT"
 authors = ["NetBlood / AI-NIDS contributors"]
 

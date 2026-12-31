@@ -22,12 +22,19 @@ from pydantic import BaseModel
 
 from .capture import flows_from_pcap
 from .inference import InferenceEngine
+from .ips.inline import init_inline
+from .ips.routes import router as ips_router
+from .ips.service import init_ips
+from .mlops import init_mlops
+from .mlops_routes import router as mlops_router
+from .ops_routes import router as ops_router
 from .rules import alert_for_prediction
 from .store import FlowStore
 
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 MAX_PCAP_BYTES = 64 * 1024 * 1024
+ENTERPRISE_ENABLED = os.getenv("AI_NIDS_ENTERPRISE", "0") == "1"
 
 
 class PredictRequest(BaseModel):
@@ -50,6 +57,34 @@ class BatchPredictRequest(BaseModel):
 
 ENGINE = InferenceEngine()
 STORE = FlowStore()
+# IPS enforcement service (safe dry-run firewall by default; mode defaults to ids).
+IPS = init_ips(STORE)
+INLINE = init_inline(IPS)
+MLOPS = init_mlops()
+# Register current runtime model in the registry (idempotent metadata for provenance).
+try:
+    _model_id = f"runtime-{ENGINE.model_source}"
+    _artifact_hash = None
+    try:
+        from .mlops import _sha256_file
+        for name in ["xgb_model.pkl", "dnn_model.h5", "autoencoder.h5", "scaler.pkl"]:
+            p = Path(ENGINE.model_dir) / name
+            if p.exists():
+                _artifact_hash = _sha256_file(p)
+                break
+    except Exception:
+        _artifact_hash = None
+    MLOPS.register_model(
+        model_id=_model_id,
+        name=ENGINE.model_type,
+        version=APP_VERSION,
+        source=ENGINE.model_source,
+        artifact_hash=_artifact_hash,
+        metadata={"model_type": ENGINE.model_type, "model_dir": str(ENGINE.model_dir)},
+    )
+    MLOPS.set_deployment("active", _model_id, "active", 0)
+except Exception:
+    pass
 
 app = FastAPI(title="AI-NIDS API", version=APP_VERSION, docs_url="/docs", redoc_url=None)
 origins = [origin.strip() for origin in os.getenv("AI_NIDS_CORS_ORIGINS", "*").split(",") if origin.strip()]
@@ -60,6 +95,83 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Versioned IPS management API (/api/v1/ips/...).
+app.include_router(ips_router)
+# Phase 4 ML governance API.
+app.include_router(mlops_router)
+# Phase 5 ops/forensics API.
+app.include_router(ops_router)
+
+# Phase 3 enterprise control plane is opt-in; zero-config local demo is unchanged.
+if ENTERPRISE_ENABLED:
+    from .enterprise.routes import router as enterprise_router
+    from .enterprise.service import init_enterprise_service
+    from .enterprise.store import init_enterprise_store
+
+    init_enterprise_store()
+    ENTERPRISE = init_enterprise_service()
+    ENTERPRISE.set_report_rows_provider(
+        lambda tenant_id, limit: [
+            {**row, "tenant_id": tenant_id} for row in STORE.recent_alerts(limit)
+            if row.get("tenant_id", "default") == tenant_id
+        ]
+    )
+    app.include_router(enterprise_router)
+
+# Fixed-window rate-limit buckets, keyed by presented API key or client host.
+_RATE_BUCKETS: dict[str, tuple[float, int]] = {}
+
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    """Opt-in shared-secret auth and opt-in rate limiting.
+
+    Auth is disabled unless AI_NIDS_API_KEY is set, preserving the zero-config
+    local demo. When set, every /api route except /api/health requires the same
+    secret via X-API-Key or Authorization: Bearer. Rate limiting is disabled
+    unless AI_NIDS_RATE_LIMIT_PER_MIN is a positive integer so high-volume flow
+    ingestion and the test suite are never throttled by default.
+    """
+
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    expected_key = os.getenv("AI_NIDS_API_KEY", "").strip()
+    provided_key = request.headers.get("x-api-key", "").strip()
+    authorization = request.headers.get("authorization", "")
+    if not provided_key and authorization.lower().startswith("bearer "):
+        provided_key = authorization[7:].strip()
+
+    enterprise_auth_path = request.url.path.startswith("/api/v1/enterprise/")
+    if expected_key and not enterprise_auth_path and request.url.path.startswith("/api") and request.url.path != "/api/health":
+        if provided_key != expected_key:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid or missing API key"},
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
+
+    limit_per_minute = int(os.getenv("AI_NIDS_RATE_LIMIT_PER_MIN", "0") or "0")
+    if limit_per_minute > 0 and request.url.path.startswith("/api"):
+        identity = provided_key or (request.client.host if request.client else "anonymous")
+        now = time.time()
+        window_start, count = _RATE_BUCKETS.get(identity, (now, 0))
+        if now - window_start >= 60.0:
+            window_start, count = now, 0
+        count += 1
+        _RATE_BUCKETS[identity] = (window_start, count)
+        if len(_RATE_BUCKETS) > 10_000:
+            for stale_key in [key for key, (start, _) in _RATE_BUCKETS.items() if now - start >= 60.0]:
+                _RATE_BUCKETS.pop(stale_key, None)
+        if count > limit_per_minute:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded; retry after the current window"},
+                headers={"Retry-After": "60", "Access-Control-Allow-Origin": "*"},
+            )
+
+    return await call_next(request)
 
 
 def _record_from_request(request: PredictRequest) -> dict[str, Any]:
@@ -80,8 +192,71 @@ def _record_from_request(request: PredictRequest) -> dict[str, Any]:
 
 def _classify(record: dict[str, Any], source: str = "api") -> dict[str, Any]:
     prediction = ENGINE.predict(record["features"])
+    flow_id = str(record.get("flow_id") or "flow_demo")
+    # Phase 4 gating: canary by flow-hash percentage, shadow comparison record.
+    chosen_slot = "active"
+    try:
+        chosen_slot = MLOPS.choose_slot(flow_id)
+    except Exception:
+        chosen_slot = "active"
+    mode = chosen_slot
     alert = alert_for_prediction(record["features"], prediction)
     STORE.record_prediction(record, prediction, alert, source=source)
+    try:
+        active_dep = MLOPS.get_deployment("active")
+        shadow_dep = MLOPS.get_deployment("shadow")
+        canary_dep = MLOPS.get_deployment("canary")
+        model_id = canary_dep.get("model_id") if chosen_slot == "canary" and canary_dep.get("model_id") else active_dep.get("model_id") or f"runtime-{prediction.get('model_source', ENGINE.model_source)}"
+        MLOPS.record_prediction(
+            flow_id=flow_id,
+            model_id=model_id,
+            model_source=str(prediction.get("model_source", ENGINE.model_source)),
+            mode=mode,
+            predicted_label=str(prediction.get("attack_type") or "Benign"),
+            confidence=float(prediction.get("confidence") or 0.0),
+            features=list(record.get("features") or []),
+        )
+        shadow_label = None
+        shadow_conf = None
+        if shadow_dep.get("model_id"):
+            # Shadow uses same runtime engine in this reference build; record comparison surface.
+            shadow_pred = ENGINE.predict(record["features"])
+            shadow_label = str(shadow_pred.get("attack_type") or "Benign")
+            shadow_conf = float(shadow_pred.get("confidence") or 0.0)
+            MLOPS.record_prediction(flow_id, shadow_dep.get("model_id"), str(shadow_pred.get("model_source")), "shadow", shadow_label, shadow_conf, list(record.get("features") or []))
+        MLOPS.record_decision(flow_id, chosen_slot, active_dep.get("model_id"), shadow_dep.get("model_id"), canary_dep.get("model_id"),
+                              str(prediction.get("attack_type") or "Benign"), shadow_label,
+                              float(prediction.get("confidence") or 0.0), shadow_conf)
+    except Exception:
+        pass
+    # Feed the IPS policy/enforcement plane. Isolated so an IPS error can never
+    # break detection or PCAP/API ingestion.
+    try:
+        IPS.handle_detection(record, prediction, alert)
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        print(f"[ips] enforcement hook error: {exc}")
+    if os.getenv("AI_NIDS_ENTERPRISE", "0") == "1":
+        try:
+            from .enterprise.service import get_enterprise_service
+
+            get_enterprise_service().bus.publish(
+                "detection.alert",
+                str(record.get("tenant_id") or "default"),
+                {
+                    "flow_id": str(record.get("flow_id") or "flow_demo"),
+                    "src_ip": record.get("src_ip"),
+                    "dst_ip": record.get("dst_ip"),
+                    "src_port": record.get("src_port"),
+                    "dst_port": record.get("dst_port"),
+                    "protocol": record.get("protocol"),
+                    "severity": alert.get("severity") if isinstance(alert, dict) else None,
+                    "attack_type": alert.get("attack_type") if isinstance(alert, dict) else None,
+                    "confidence": prediction.get("confidence"),
+                },
+                producer="detection-engine",
+            )
+        except Exception:  # pragma: no cover - defensive boundary
+            pass
     return {"flow_id": str(record.get("flow_id") or "flow_demo"), **prediction}
 
 

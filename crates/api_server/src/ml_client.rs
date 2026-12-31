@@ -46,8 +46,17 @@ impl MlClient {
         Self { client: reqwest::Client::new(), base_url: base_url.trim_end_matches('/').to_string(), api_key }
     }
 
+    /// The Python inference engine mounts every route under `/api`.
+    fn predict_url(&self) -> String {
+        format!("{}/api/predict", self.base_url)
+    }
+
+    fn predict_batch_url(&self) -> String {
+        format!("{}/api/predict/batch", self.base_url)
+    }
+
     pub async fn predict(&self, request: &PredictRequest) -> Result<PredictionResponse, reqwest::Error> {
-        let mut builder = self.client.post(format!("{}/predict", self.base_url)).json(request);
+        let mut builder = self.client.post(self.predict_url()).json(request);
         if let Some(key) = &self.api_key {
             builder = builder.header("X-API-Key", key);
         }
@@ -55,10 +64,22 @@ impl MlClient {
     }
 
     pub async fn predict_batch(&self, request: &BatchPredictRequest) -> Result<Vec<PredictionResponse>, reqwest::Error> {
-        let mut builder = self.client.post(format!("{}/predict/batch", self.base_url)).json(request);
+        let mut builder = self.client.post(self.predict_batch_url()).json(request);
         if let Some(key) = &self.api_key {
             builder = builder.header("X-API-Key", key);
         }
         builder.send().await?.error_for_status()?.json().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prediction_urls_use_the_api_prefix() {
+        let client = MlClient::new("http://127.0.0.1:8001/".to_string(), None);
+        assert_eq!(client.predict_url(), "http://127.0.0.1:8001/api/predict");
+        assert_eq!(client.predict_batch_url(), "http://127.0.0.1:8001/api/predict/batch");
     }
 }

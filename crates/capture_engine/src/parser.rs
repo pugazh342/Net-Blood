@@ -35,28 +35,52 @@ fn be_u16(data: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*data.get(offset)?, *data.get(offset + 1)?]))
 }
 
-/// Parse Ethernet + IPv4 + TCP/UDP/ICMP without allocating packet buffers.
+/// Parse Ethernet (linktype 1), raw IPv4 (101), or Linux cooked v1 (113) frames.
 /// IPv6 and malformed/truncated packets are safely ignored.
-pub fn parse_packet(data: &[u8]) -> Option<ParsedPacket> {
-    if data.len() < 14 {
-        return None;
-    }
-    let mut network_offset = 14usize;
-    let mut ether_type = be_u16(data, 12)?;
-    // Skip one or more 802.1Q VLAN headers.
-    while ether_type == 0x8100 || ether_type == 0x88a8 {
-        if data.len() < network_offset + 4 {
-            return None;
+pub fn parse_packet(data: &[u8], linktype: u32) -> Option<ParsedPacket> {
+    let (network_offset, _ether_type) = match linktype {
+        1 => {
+            // Ethernet + one or more 802.1Q VLAN tags.
+            if data.len() < 14 {
+                return None;
+            }
+            let mut network_offset = 14usize;
+            let mut ether_type = be_u16(data, 12)?;
+            while ether_type == 0x8100 || ether_type == 0x88a8 {
+                if data.len() < network_offset + 4 {
+                    return None;
+                }
+                ether_type = be_u16(data, network_offset + 2)?;
+                network_offset += 4;
+            }
+            if ether_type != 0x0800 {
+                return None;
+            }
+            (network_offset, ether_type)
         }
-        ether_type = be_u16(data, network_offset + 2)?;
-        network_offset += 4;
-    }
-    if ether_type != 0x0800 || data.len() < network_offset + 20 {
-        return None;
-    }
+        101 => {
+            // Raw IP: the version nibble selects the family; only IPv4 is decoded.
+            if data.is_empty() || data[0] >> 4 != 4 {
+                return None;
+            }
+            (0usize, 0x0800u16)
+        }
+        113 => {
+            // Linux cooked capture v1: 16-byte pseudo-header, ethertype at offset 14.
+            if data.len() < 16 {
+                return None;
+            }
+            let ether_type = be_u16(data, 14)?;
+            if ether_type != 0x0800 {
+                return None;
+            }
+            (16usize, ether_type)
+        }
+        _ => return None,
+    };
 
     let ip_start = network_offset;
-    let version_ihl = data[ip_start];
+    let version_ihl = *data.get(ip_start)?;
     if version_ihl >> 4 != 4 {
         return None;
     }
@@ -137,8 +161,8 @@ mod tests {
 
     #[test]
     fn rejects_short_packets() {
-        assert!(parse_packet(&[]).is_none());
-        assert!(parse_packet(&[0; 13]).is_none());
+        assert!(parse_packet(&[], 1).is_none());
+        assert!(parse_packet(&[0; 13], 1).is_none());
     }
 
     #[test]
@@ -146,6 +170,11 @@ mod tests {
         let mut packet = vec![0u8; 14];
         packet[12] = 0x86;
         packet[13] = 0xdd;
-        assert!(parse_packet(&packet).is_none());
+        assert!(parse_packet(&packet, 1).is_none());
+    }
+
+    #[test]
+    fn rejects_unsupported_linktype() {
+        assert!(parse_packet(&[0u8; 40], 999).is_none());
     }
 }

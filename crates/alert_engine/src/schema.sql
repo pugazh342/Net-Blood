@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS flows (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_id TEXT,
     timestamp INTEGER NOT NULL,
     src_ip TEXT NOT NULL,
     dst_ip TEXT NOT NULL,

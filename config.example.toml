@@ -3,7 +3,7 @@ interface = "eth0"
 ai_engine_url = "http://127.0.0.1:8001"
 # Full Rust pipeline: API bridge -> Python inference -> alert engine -> SQLite.
 flow_endpoint = "http://127.0.0.1:8080/api/predict"
-# Direct Python inference only: http://127.0.0.1:8001/predict
+# Direct Python inference only: http://127.0.0.1:8001/api/predict
 api_key = null
 offline_file = null
 bpf = "tcp or udp or icmp"
@@ -11,3 +11,14 @@ bpf = "tcp or udp or icmp"
 # Windows example:
 # interface = "\\Device\\NPF_{your-interface-guid}"
 # offline_file = "C:\\captures\\sample.pcap"
+
+# Phase 3 enterprise control plane (opt-in; disabled by default).
+# AI_NIDS_ENTERPRISE=1
+# AI_NIDS_JWT_SECRET=replace-with-at-least-16-random-chars
+# AI_NIDS_BOOTSTRAP_TOKEN=replace-with-one-time-bootstrap-secret
+# AI_NIDS_OIDC_ISSUER=https://idp.example.test
+# AI_NIDS_OIDC_AUDIENCE=netblood-api
+# AI_NIDS_NATS_URL=nats://127.0.0.1:4222
+# AI_NIDS_EVENT_WEBHOOK_URL=https://collector.example.test/events
+# AI_NIDS_EVENT_WEBHOOK_TOKEN=collector-token
+# AI_NIDS_SIEM_EXPORT_DIR=/var/lib/netblood/siem-export

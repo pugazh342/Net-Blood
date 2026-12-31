@@ -10,6 +10,11 @@ pub struct FlowEntry {
     key: FlowKey,
     first_seen: Instant,
     last_seen: Instant,
+    // Capture-time timestamps (microseconds since epoch). These drive duration
+    // and inter-arrival features so offline PCAP replay keeps the original timing
+    // instead of measuring how fast the file was parsed.
+    first_capture_us: Option<u64>,
+    last_capture_us: Option<u64>,
     fwd_packets: u64,
     bwd_packets: u64,
     fwd_bytes: u64,
@@ -40,12 +45,14 @@ pub struct FlowEntry {
 }
 
 impl FlowEntry {
-    fn new(key: FlowKey, packet: &ParsedPacket) -> Self {
+    fn new(key: FlowKey, packet: &ParsedPacket, capture_ts_us: Option<u64>) -> Self {
         let now = Instant::now();
         Self {
             key,
             first_seen: now,
             last_seen: now,
+            first_capture_us: None,
+            last_capture_us: None,
             fwd_packets: 0,
             bwd_packets: 0,
             fwd_bytes: 0,
@@ -74,21 +81,42 @@ impl FlowEntry {
             fwd_data_packets: 0,
             finished: false,
         }
-        .with_packet(packet)
+        .with_packet(packet, capture_ts_us)
     }
 
-    fn with_packet(mut self, packet: &ParsedPacket) -> Self {
-        self.update(packet);
+    fn with_packet(mut self, packet: &ParsedPacket, capture_ts_us: Option<u64>) -> Self {
+        self.update(packet, capture_ts_us);
         self
     }
 
-    fn update(&mut self, packet: &ParsedPacket) {
+    fn update(&mut self, packet: &ParsedPacket, capture_ts_us: Option<u64>) {
         let now = Instant::now();
         let forward = packet.src_ip == self.key.src_ip && packet.src_port == self.key.src_port;
-        if let Some(previous) = self.last_packet {
-            let iat = now.duration_since(previous).as_secs_f64() * 1_000_000.0;
-            if forward { self.fwd_iat.push(iat); } else { self.bwd_iat.push(iat); }
-            if iat > 1_000_000.0 { self.idle_iat.push(iat); } else { self.active_iat.push(iat); }
+
+        // Inter-arrival time prefers the capture timestamp (correct for offline
+        // replay) and falls back to wall-clock time for live packets without one.
+        let iat_us: Option<f64> = match (capture_ts_us, self.last_capture_us) {
+            (Some(ts), Some(previous)) if ts > previous => Some((ts - previous) as f64),
+            _ => self.last_packet.map(|previous| now.duration_since(previous).as_secs_f64() * 1_000_000.0),
+        };
+        if let Some(iat) = iat_us {
+            if forward {
+                self.fwd_iat.push(iat);
+            } else {
+                self.bwd_iat.push(iat);
+            }
+            if iat > 1_000_000.0 {
+                self.idle_iat.push(iat);
+            } else {
+                self.active_iat.push(iat);
+            }
+        }
+
+        if let Some(ts) = capture_ts_us {
+            if self.first_capture_us.is_none() {
+                self.first_capture_us = Some(ts);
+            }
+            self.last_capture_us = Some(self.last_capture_us.map_or(ts, |previous| previous.max(ts)));
         }
         self.last_packet = Some(now);
         self.last_seen = now;
@@ -97,17 +125,31 @@ impl FlowEntry {
             self.fwd_packets += 1;
             self.fwd_bytes += packet.packet_len as u64;
             self.fwd_lengths.push(packet.packet_len as u32);
-            if packet.payload_len > 0 { self.fwd_data_packets += 1; }
-            if packet.window_size > 0 && self.fwd_window == 0 { self.fwd_window = packet.window_size; }
-            if packet.tcp_flags.psh { self.fwd_psh_flags += 1; }
-            if packet.tcp_flags.urg { self.fwd_urg_flags += 1; }
+            if packet.payload_len > 0 {
+                self.fwd_data_packets += 1;
+            }
+            if packet.window_size > 0 && self.fwd_window == 0 {
+                self.fwd_window = packet.window_size;
+            }
+            if packet.tcp_flags.psh {
+                self.fwd_psh_flags += 1;
+            }
+            if packet.tcp_flags.urg {
+                self.fwd_urg_flags += 1;
+            }
         } else {
             self.bwd_packets += 1;
             self.bwd_bytes += packet.packet_len as u64;
             self.bwd_lengths.push(packet.packet_len as u32);
-            if packet.window_size > 0 && self.bwd_window == 0 { self.bwd_window = packet.window_size; }
-            if packet.tcp_flags.psh { self.bwd_psh_flags += 1; }
-            if packet.tcp_flags.urg { self.bwd_urg_flags += 1; }
+            if packet.window_size > 0 && self.bwd_window == 0 {
+                self.bwd_window = packet.window_size;
+            }
+            if packet.tcp_flags.psh {
+                self.bwd_psh_flags += 1;
+            }
+            if packet.tcp_flags.urg {
+                self.bwd_urg_flags += 1;
+            }
         }
 
         self.fin_flags += packet.tcp_flags.fin as u64;
@@ -121,11 +163,18 @@ impl FlowEntry {
         self.finished |= packet.tcp_flags.fin || packet.tcp_flags.rst;
     }
 
-    fn is_finished(&self) -> bool { self.finished }
+    fn is_finished(&self) -> bool {
+        self.finished
+    }
 
     fn record(&self) -> FlowRecord {
         let mut values = [0.0; 54];
-        let duration_micros = self.first_seen.elapsed().as_micros() as f64;
+        // Duration comes from capture timestamps when available; otherwise from
+        // the engine's wall-clock lifetime. Never zero (rates divide by it).
+        let duration_micros = match (self.first_capture_us, self.last_capture_us) {
+            (Some(first), Some(last)) if last >= first => ((last - first) as f64).max(1.0),
+            _ => self.first_seen.elapsed().as_micros().max(1) as f64,
+        };
         let duration_seconds = (duration_micros / 1_000_000.0).max(0.000001);
         let total_packets = self.fwd_packets + self.bwd_packets;
         let total_bytes = self.fwd_bytes + self.bwd_bytes;
@@ -150,14 +199,18 @@ impl FlowEntry {
         values[16] = std_dev(&self.fwd_iat);
         values[17] = self.fwd_iat.iter().copied().fold(0.0, f64::max);
         values[18] = self.fwd_iat.iter().copied().fold(f64::INFINITY, f64::min);
-        if values[18].is_infinite() { values[18] = 0.0; }
+        if values[18].is_infinite() {
+            values[18] = 0.0;
+        }
         values[19] = self.fwd_iat.iter().sum();
         values[20] = self.bwd_iat.iter().sum();
         values[21] = mean(&self.bwd_iat);
         values[22] = std_dev(&self.bwd_iat);
         values[23] = self.bwd_iat.iter().copied().fold(0.0, f64::max);
         values[24] = self.bwd_iat.iter().copied().fold(f64::INFINITY, f64::min);
-        if values[24].is_infinite() { values[24] = 0.0; }
+        if values[24].is_infinite() {
+            values[24] = 0.0;
+        }
         values[25] = self.fwd_psh_flags as f64;
         values[26] = self.bwd_psh_flags as f64;
         values[27] = self.fwd_urg_flags as f64;
@@ -186,7 +239,9 @@ impl FlowEntry {
         values[50] = std_dev(&self.active_iat);
         values[51] = self.active_iat.iter().copied().fold(0.0, f64::max);
         values[52] = self.active_iat.iter().copied().fold(f64::INFINITY, f64::min);
-        if values[52].is_infinite() { values[52] = 0.0; }
+        if values[52].is_infinite() {
+            values[52] = 0.0;
+        }
         values[53] = mean(&self.idle_iat);
         FlowRecord::from_key(&self.key, FlowFeatures::from_values(values), now_millis())
     }
@@ -197,17 +252,25 @@ fn now_millis() -> u64 {
 }
 
 fn mean(values: &[f64]) -> f64 {
-    if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 }
+    if values.is_empty() {
+        0.0
+    } else {
+        values.iter().sum::<f64>() / values.len() as f64
+    }
 }
 
 fn std_dev(values: &[f64]) -> f64 {
-    if values.len() < 2 { return 0.0; }
+    if values.len() < 2 {
+        return 0.0;
+    }
     let average = mean(values);
     (values.iter().map(|value| (value - average).powi(2)).sum::<f64>() / values.len() as f64).sqrt()
 }
 
 fn length_stats(values: &[u32]) -> (f64, f64, f64, f64) {
-    if values.is_empty() { return (0.0, 0.0, 0.0, 0.0); }
+    if values.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
     let as_f64: Vec<f64> = values.iter().map(|value| *value as f64).collect();
     let max = as_f64.iter().copied().fold(0.0, f64::max);
     let min = as_f64.iter().copied().fold(f64::INFINITY, f64::min);
@@ -217,40 +280,71 @@ fn length_stats(values: &[u32]) -> (f64, f64, f64, f64) {
 
 pub struct FlowTable {
     entries: DashMap<FlowKey, FlowEntry>,
+    max_entries: usize,
 }
 
 impl FlowTable {
     pub fn new(capacity: usize) -> Self {
-        Self { entries: DashMap::with_capacity(capacity) }
+        Self { entries: DashMap::with_capacity(capacity), max_entries: capacity.max(1) }
     }
 
-    pub fn update(&self, packet: &ParsedPacket) -> Option<FlowRecord> {
+    /// Insert/update a packet. Returns an evicted flow record when the table is
+    /// at capacity and a new flow forces one out (load shedding); normal updates
+    /// return None and flows are emitted by the timeout/drain paths.
+    pub fn update(&self, packet: &ParsedPacket, capture_ts_us: Option<u64>) -> Option<FlowRecord> {
         let key = packet.flow_key();
+
+        // Select a victim in a short-lived scope so the iterator's shared borrow
+        // is released before the mutable removal below.
+        let needs_eviction = !self.entries.contains_key(&key) && self.entries.len() >= self.max_entries;
+        let evicted: Option<FlowRecord> = if needs_eviction {
+            let victim_key = self.entries.iter().next().map(|entry| entry.key().clone());
+            match victim_key {
+                Some(victim_key) => self.entries.remove(&victim_key).map(|(_, old_entry)| old_entry.record()),
+                None => None,
+            }
+        } else {
+            None
+        };
+
         {
             let mut is_new = false;
             let mut entry = self.entries.entry(key.clone()).or_insert_with(|| {
                 is_new = true;
-                FlowEntry::new(key.clone(), packet)
+                FlowEntry::new(key.clone(), packet, capture_ts_us)
             });
             // The vacant entry already consumed its first packet. Existing entries
-            // consume this packet exactly once. Completed flows are flushed by the
-            // timeout task after a short idle grace period, not on the FIN itself.
+            // consume this packet exactly once.
             if !is_new {
-                entry.update(packet);
+                entry.update(packet, capture_ts_us);
             }
         }
-        None
+        evicted
     }
 
-    pub fn collect_timed_out(&self, timeout: Duration) -> Vec<FlowRecord> {
-        let expired: Vec<FlowKey> = self.entries.iter()
+    /// Flush flows idle longer than `idle_timeout`, or alive longer than
+    /// `max_age` (active-timeout segmentation so ongoing attacks are emitted
+    /// periodically rather than only after they stop).
+    pub fn collect_timed_out(&self, idle_timeout: Duration, max_age: Duration) -> Vec<FlowRecord> {
+        let expired: Vec<FlowKey> = self
+            .entries
+            .iter()
             .filter(|entry| {
-                let idle = if entry.value().is_finished() { Duration::from_millis(500) } else { timeout };
-                entry.value().last_seen.elapsed() > idle
+                let idle_limit = if entry.value().is_finished() {
+                    Duration::from_millis(500)
+                } else {
+                    idle_timeout
+                };
+                let idle_expired = entry.value().last_seen.elapsed() > idle_limit;
+                let active_expired = entry.value().first_seen.elapsed() > max_age;
+                idle_expired || active_expired
             })
             .map(|entry| entry.key().clone())
             .collect();
-        expired.into_iter().filter_map(|key| self.entries.remove(&key).map(|(_, entry)| entry.record())).collect()
+        expired
+            .into_iter()
+            .filter_map(|key| self.entries.remove(&key).map(|(_, entry)| entry.record()))
+            .collect()
     }
 
     /// Flush all remaining flows when an offline capture reaches end-of-file.
@@ -259,7 +353,9 @@ impl FlowTable {
         keys.into_iter().filter_map(|key| self.entries.remove(&key).map(|(_, entry)| entry.record())).collect()
     }
 
-    pub fn active_count(&self) -> usize { self.entries.len() }
+    pub fn active_count(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 #[cfg(test)]
@@ -269,8 +365,14 @@ mod tests {
 
     fn packet(src: [u8; 4], dst: [u8; 4], source: u16, destination: u16, syn: bool) -> ParsedPacket {
         ParsedPacket {
-            src_ip: src, dst_ip: dst, src_port: source, dst_port: destination, protocol: 6,
-            payload_len: 20, packet_len: 60, window_size: 1024,
+            src_ip: src,
+            dst_ip: dst,
+            src_port: source,
+            dst_port: destination,
+            protocol: 6,
+            payload_len: 20,
+            packet_len: 60,
+            window_size: 1024,
             tcp_flags: TcpFlags { syn, ack: !syn, ..TcpFlags::default() },
         }
     }
@@ -280,13 +382,38 @@ mod tests {
         let table = FlowTable::new(10);
         let forward = packet([10, 0, 0, 1], [10, 0, 0, 2], 1234, 80, true);
         let reverse = packet([10, 0, 0, 2], [10, 0, 0, 1], 80, 1234, false);
-        assert!(table.update(&forward).is_none());
-        assert!(table.update(&reverse).is_none());
+        assert!(table.update(&forward, None).is_none());
+        assert!(table.update(&reverse, None).is_none());
         assert_eq!(table.active_count(), 1);
         let records = table.drain();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].features.get(1), 1.0);
         assert_eq!(records[0].features.get(2), 1.0);
         assert_eq!(table.active_count(), 0);
+    }
+
+    #[test]
+    fn capture_timestamps_drive_duration_and_rate() {
+        let table = FlowTable::new(10);
+        let first = packet([10, 0, 0, 1], [10, 0, 0, 2], 1234, 80, true);
+        let second = packet([10, 0, 0, 2], [10, 0, 0, 1], 80, 1234, false);
+        table.update(&first, Some(1_000_000));
+        table.update(&second, Some(11_000_000)); // 10 seconds later
+        let record = table.drain().pop().expect("one flow");
+        assert!((record.features.get(0) - 10_000_000.0).abs() < 1.0);
+        assert!((record.features.get(14) - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn table_evicts_at_capacity_and_returns_record() {
+        let table = FlowTable::new(2);
+        let first = packet([10, 0, 0, 1], [10, 0, 0, 2], 1001, 80, true);
+        let second = packet([10, 0, 0, 1], [10, 0, 0, 2], 1002, 80, true);
+        let third = packet([10, 0, 0, 1], [10, 0, 0, 2], 1003, 80, true);
+        assert!(table.update(&first, None).is_none());
+        assert!(table.update(&second, None).is_none());
+        let evicted = table.update(&third, None);
+        assert!(evicted.is_some());
+        assert!(table.active_count() <= 2);
     }
 }

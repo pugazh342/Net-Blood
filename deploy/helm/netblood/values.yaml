@@ -1,0 +1,29 @@
+replicaCount: 2
+image:
+  repository: netblood/control-plane
+  tag: "1.2.0"
+  pullPolicy: IfNotPresent
+service:
+  type: ClusterIP
+  port: 8000
+env:
+  AI_NIDS_ENTERPRISE: "1"
+  AI_NIDS_IPS_INLINE: "0"
+  AI_NIDS_IPS_INLINE_DRY_RUN: "1"
+  AI_NIDS_IPS_INLINE_FAIL_POLICY: open
+# Existing secret must provide AI_NIDS_JWT_SECRET and AI_NIDS_BOOTSTRAP_TOKEN.
+existingSecret: netblood-control-plane
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]

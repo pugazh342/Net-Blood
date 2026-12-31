@@ -1,0 +1,26 @@
+# Vector pipeline: Suricata EVE NDJSON -> NATS core for Net-Blood event plane.
+[sources.eve]
+type = "file"
+include = ["/var/log/suricata/eve.json"]
+read_from = "end"
+
+[transforms.eve_alerts]
+type = "filter"
+inputs = ["eve"]
+condition = '.event_type == "alert"'
+
+[transforms.eve_structured]
+type = "remap"
+inputs = ["eve_alerts"]
+source = '''
+  . = parse_json!(.message)
+  .tenant_id = "default"
+  .producer = "suricata"
+'''
+
+[sinks.nats]
+type = "nats"
+inputs = ["eve_structured"]
+address = "nats:4222"
+subject = "netblood.default.eve_alert"
+encoding.codec = "json"

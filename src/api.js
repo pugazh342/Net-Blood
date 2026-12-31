@@ -1,8 +1,19 @@
+export function authHeaders() {
+  // When the deployment enables AI_NIDS_API_KEY, an operator can store the
+  // shared secret in localStorage and the dashboard will send it automatically.
+  try {
+    const key = window.localStorage.getItem('ai_nids_api_key');
+    return key ? { 'X-API-Key': key } : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function api(path, options = {}) {
   const { headers, ...requestOptions } = options;
   const response = await fetch(`/api${path}`, {
     ...requestOptions,
-    headers: { 'Content-Type': 'application/json', ...(headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(headers || {}) },
   });
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
