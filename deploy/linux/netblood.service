@@ -1,0 +1,15 @@
+[Unit]
+Description=Net-Blood AI-NIDS/NIPS
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/netblood
+ExecStart=/opt/netblood/.venv/bin/python /opt/netblood/run_app.py
+Restart=on-failure
+Environment=NETBLOOD_HOST=0.0.0.0
+Environment=NETBLOOD_PORT=8000
+Environment=NETBLOOD_OPEN_BROWSER=0
+
+[Install]
+WantedBy=multi-user.target

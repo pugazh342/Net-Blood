@@ -1,0 +1,14 @@
+.git
+.venv
+node_modules
+dist
+__pycache__
+.pytest_cache
+*.db
+*.log
+blood_dashboard/node_modules
+blood_dashboard/dist
+captures
+datasets
+saved_models
+target

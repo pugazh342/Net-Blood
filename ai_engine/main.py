@@ -17,7 +17,8 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .capture import flows_from_pcap
@@ -466,6 +467,30 @@ def model_info() -> dict[str, Any]:
 @app.exception_handler(ValueError)
 def value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+# Optional single-port app mode: serve built React dashboard from dist/.
+DIST_DIR = Path(__file__).resolve().parents[1] / "dist"
+if DIST_DIR.exists():
+    assets = DIST_DIR / "assets"
+    if assets.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    def dashboard_root() -> FileResponse:
+        return FileResponse(str(DIST_DIR / "index.html"))
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def dashboard_spa(full_path: str):
+        if full_path.startswith("api/") or full_path in {"docs", "openapi.json", "redoc"}:
+            raise HTTPException(status_code=404, detail="Not found")
+        target = DIST_DIR / full_path
+        if target.is_file():
+            return FileResponse(str(target))
+        index = DIST_DIR / "index.html"
+        if index.exists():
+            return FileResponse(str(index))
+        raise HTTPException(status_code=404, detail="Not found")
 
 
 if __name__ == "__main__":

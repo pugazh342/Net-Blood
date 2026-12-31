@@ -162,6 +162,33 @@ Vite dev server: `http://127.0.0.1:5173` (proxies `/api` to `http://127.0.0.1:80
 npm run dev:all
 ```
 
+### Application mode (single port, Windows/Linux)
+
+Build the frontend and run the API server; it serves the dashboard from `dist/` automatically.
+
+```bash
+npm run build
+python run_app.py
+```
+
+- Windows launcher: `powershell -ExecutionPolicy Bypass -File scripts/run_windows.ps1`
+- Linux launcher: `bash scripts/run_linux.sh`
+- Linux service template: `deploy/linux/netblood.service`
+
+#### Package as executable (PyInstaller)
+```bash
+# Windows
+powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1
+# Linux
+bash scripts/build_linux.sh
+```
+
+#### Docker (Linux container)
+```bash
+docker build -t netblood:latest .
+docker run --rm -p 8000:8000 netblood:latest
+```
+
 ---
 
 ## Configuration
