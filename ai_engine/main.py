@@ -493,7 +493,21 @@ if DIST_DIR.exists():
         raise HTTPException(status_code=404, detail="Not found")
 
 
+_shutdown_event = False
+
+
+def _handle_shutdown(signum, frame):
+    """Handle termination signals for graceful shutdown (service + CLI)."""
+    global _shutdown_event
+    _shutdown_event = True
+    print(f"[main] shutdown signal received (signal={signum}), shutting down gracefully...")
+
+
 if __name__ == "__main__":
+    import signal
     import uvicorn
+
+    signal.signal(signal.SIGTERM, _handle_shutdown)
+    signal.signal(signal.SIGINT, _handle_shutdown)
 
     uvicorn.run("ai_engine.main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")), reload=False)
