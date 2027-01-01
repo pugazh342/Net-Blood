@@ -1,0 +1,43 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+    <Package Name="NetBlood" Manufacturer="NetBlood Security" Version="1.2.0.0" UpgradeCode="8b4c2b2b-9e4a-4e3a-9c7a-112233445566" Compressed="yes" Scope="perMachine">
+        <MajorUpgrade DowngradeErrorMessage="A newer version of NetBlood is already installed." />
+        <MediaTemplate EmbedCab="yes" />
+
+        <StandardDirectory Id="ProgramFiles64Folder">
+            <Directory Id="INSTALLFOLDER" Name="NetBlood">
+                <Directory Id="ScriptsFolder" Name="scripts" />
+                <Directory Id="AiEngineFolder" Name="ai_engine" />
+            </Directory>
+        </StandardDirectory>
+
+        <!-- Components -->
+        <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+            <Component Id="MainServiceScript" Guid="1a2b3c4d-5e6f-7a8b-9c0d-112233445567">
+                <File Source="..\scripts\windows_service.py" Name="windows_service.py" KeyPath="yes" />
+
+                <!-- Register Windows Service -->
+                <ServiceInstall
+                    Id="NetBloodServiceInstaller"
+                    Name="NetBloodService"
+                    DisplayName="NetBlood AI-NIDS Service"
+                    Description="NetBlood Enterprise Network Intrusion Detection & Prevention System"
+                    Type="ownProcess"
+                    Start="auto"
+                    Account="LocalSystem"
+                    ErrorControl="normal"
+                    Interactive="no" />
+                <ServiceControl
+                    Id="NetBloodServiceControl"
+                    Name="NetBloodService"
+                    Start="install"
+                    Stop="both"
+                    Remove="uninstall"
+                    Wait="yes" />
+            </Component>
+        </ComponentGroup>
+
+        <Feature Id="ProductFeature" Title="NetBlood Core" Level="1">
+            <ComponentGroupRef Id="ProductComponents" />
+        </Feature>
+    </Package>
+</Wix>
