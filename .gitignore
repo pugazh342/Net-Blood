@@ -13,6 +13,11 @@ __pycache__/
 /target/
 **/*.rs.bk
 
+# PyInstaller / Windows packaging intermediates and release artifacts
+/build/
+/release/
+*.spec.bak
+
 # Python models and local runtime data
 saved_models/
 data/*.db

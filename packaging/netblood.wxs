@@ -1,43 +1,127 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-    <Package Name="NetBlood" Manufacturer="NetBlood Security" Version="1.2.0.0" UpgradeCode="8b4c2b2b-9e4a-4e3a-9c7a-112233445566" Compressed="yes" Scope="perMachine">
-        <MajorUpgrade DowngradeErrorMessage="A newer version of NetBlood is already installed." />
-        <MediaTemplate EmbedCab="yes" />
+  <?ifndef BuildOutput ?>
+    <?define BuildOutput = "..\release\windows\app\NetBlood" ?>
+  <?endif ?>
 
-        <StandardDirectory Id="ProgramFiles64Folder">
-            <Directory Id="INSTALLFOLDER" Name="NetBlood">
-                <Directory Id="ScriptsFolder" Name="scripts" />
-                <Directory Id="AiEngineFolder" Name="ai_engine" />
-            </Directory>
-        </StandardDirectory>
+  <Package
+    Name="NetBlood"
+    Manufacturer="NetBlood Security"
+    Version="1.2.0.0"
+    UpgradeCode="8b4c2b2b-9e4a-4e3a-9c7a-112233445566"
+    Scope="perMachine"
+    Compressed="yes"
+    Language="1033">
 
-        <!-- Components -->
-        <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
-            <Component Id="MainServiceScript" Guid="1a2b3c4d-5e6f-7a8b-9c0d-112233445567">
-                <File Source="..\scripts\windows_service.py" Name="windows_service.py" KeyPath="yes" />
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of NetBlood is already installed."
+      Schedule="afterInstallInitialize" />
 
-                <!-- Register Windows Service -->
-                <ServiceInstall
-                    Id="NetBloodServiceInstaller"
-                    Name="NetBloodService"
-                    DisplayName="NetBlood AI-NIDS Service"
-                    Description="NetBlood Enterprise Network Intrusion Detection & Prevention System"
-                    Type="ownProcess"
-                    Start="auto"
-                    Account="LocalSystem"
-                    ErrorControl="normal"
-                    Interactive="no" />
-                <ServiceControl
-                    Id="NetBloodServiceControl"
-                    Name="NetBloodService"
-                    Start="install"
-                    Stop="both"
-                    Remove="uninstall"
-                    Wait="yes" />
-            </Component>
-        </ComponentGroup>
+    <MediaTemplate EmbedCab="yes" />
 
-        <Feature Id="ProductFeature" Title="NetBlood Core" Level="1">
-            <ComponentGroupRef Id="ProductComponents" />
-        </Feature>
-    </Package>
+    <Property Id="ARPCONTACT" Value="NetBlood Security" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/pugazh342/Net-Blood" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/pugazh342/Net-Blood" />
+
+    <!-- Read-only application files: C:\Program Files\NetBlood -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="NetBlood">
+        <Component Id="ServiceComponent" Guid="1a2b3c4d-5e6f-7a8b-9c0d-112233445567">
+          <File
+            Id="NetBloodServiceExe"
+            Source="$(var.BuildOutput)\NetBlood.exe"
+            Name="NetBlood.exe"
+            KeyPath="yes" />
+
+          <ServiceInstall
+            Id="NetBloodServiceInstaller"
+            Name="NetBloodService"
+            DisplayName="NetBlood AI-NIDS Service"
+            Description="NetBlood Enterprise Network Intrusion Detection &amp; Prevention System"
+            Type="ownProcess"
+            Start="auto"
+            Account="LocalSystem"
+            ErrorControl="normal"
+            Interactive="no"
+            Arguments="--service"
+            Vital="yes" />
+
+          <ServiceControl
+            Id="NetBloodServiceControl"
+            Name="NetBloodService"
+            Start="install"
+            Stop="both"
+            Remove="uninstall"
+            Wait="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Writable service state: C:\ProgramData\NetBlood -->
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="ProgramDataNetBlood" Name="NetBlood">
+        <Directory Id="DataFolder" Name="data">
+          <Component Id="DataFolderComponent" Guid="2b3c4d5e-6f7a-8b9c-0d1e-223344556677">
+            <CreateFolder />
+          </Component>
+        </Directory>
+
+        <Directory Id="LogsFolder" Name="logs">
+          <Component Id="LogsFolderComponent" Guid="3c4d5e6f-7a8b-9c0d-1e2f-334455667788">
+            <CreateFolder />
+          </Component>
+        </Directory>
+
+        <Directory Id="EvidenceFolder" Name="evidence">
+          <Component Id="EvidenceFolderComponent" Guid="4d5e6f7a-8b9c-0d1e-2f30-445566778899">
+            <CreateFolder />
+          </Component>
+        </Directory>
+
+        <Directory Id="SiemExportFolder" Name="siem-export">
+          <Component Id="SiemExportFolderComponent" Guid="5e6f7a8b-9c0d-1e2f-3041-556677889900">
+            <CreateFolder />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Start Menu shortcut opens the dashboard; it does not start a second server. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuNetBlood" Name="NetBlood">
+        <Component Id="DashboardShortcutComponent" Guid="6f7a8b9c-0d1e-2f30-4152-667788990011">
+          <Shortcut
+            Id="DashboardShortcut"
+            Name="NetBlood Dashboard"
+            Description="Open the NetBlood web dashboard"
+            Target="[INSTALLFOLDER]NetBlood.exe"
+            Arguments="--dashboard"
+            WorkingDirectory="INSTALLFOLDER" />
+          <RegistryValue
+            Root="HKLM"
+            Key="Software\NetBlood\Install"
+            Name="DashboardShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- All PyInstaller onedir files except the service KeyPath EXE above. -->
+    <ComponentGroup Id="HarvestedAppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.BuildOutput)\**">
+        <Exclude Files="$(var.BuildOutput)\NetBlood.exe" />
+      </Files>
+    </ComponentGroup>
+
+    <Feature Id="ProductFeature" Title="NetBlood Core" Level="1">
+      <ComponentRef Id="ServiceComponent" />
+      <ComponentRef Id="DataFolderComponent" />
+      <ComponentRef Id="LogsFolderComponent" />
+      <ComponentRef Id="EvidenceFolderComponent" />
+      <ComponentRef Id="SiemExportFolderComponent" />
+      <ComponentRef Id="DashboardShortcutComponent" />
+      <ComponentGroupRef Id="HarvestedAppFiles" />
+    </Feature>
+  </Package>
 </Wix>

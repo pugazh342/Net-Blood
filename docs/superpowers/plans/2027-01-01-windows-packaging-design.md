@@ -35,9 +35,9 @@
 - Consumes: `ai_engine.main` (the entry point)
 - Produces: Service registration commands: `python windows_service.py install`, `start`, `stop`.
 
-- [ ] **Step 1: Write `scripts/windows_service.py` using `win32serviceutil`**
-- [ ] **Step 2: Update `ai_engine/main.py` to handle `SIGTERM` / Service Stop signals**
-- [ ] **Step 3: Test installation locally**
+- [x] **Step 1: Write `scripts/windows_service.py` using `win32serviceutil`** — implemented as the thin `scripts/windows_service.py` shim over `ai_engine/windows_service.py`.
+- [x] **Step 2: Update `ai_engine/main.py` to handle `SIGTERM` / Service Stop signals** — replaced by explicit Uvicorn `Server.should_exit` control in the service controller; Uvicorn retains console signal handling.
+- [x] **Step 3: Test installation locally** — MSI install, service start, health/dashboard/API/PCAP checks completed.
 - [ ] **Step 4: Commit**
 
 ### Task 2: MSI Installer Packaging
@@ -50,8 +50,14 @@
 - Consumes: `scripts/windows_service.py` (Task 1)
 - Produces: `NetBlood_Installer.msi`
 
-- [ ] **Step 1: Define WiX structure for Service, App files, and Registry keys**
-- [ ] **Step 2: Implement `install_deps.ps1` to detect/install `Npcap`**
-- [ ] **Step 3: Build MSI using `candle.exe` and `light.exe`**
-- [ ] **Step 4: Run installation and verify service appears in `services.msc`**
+- [x] **Step 1: Define WiX structure for Service, App files, and Registry keys** — `packaging/netblood.wxs` now harvests the PyInstaller onedir output, creates ProgramData folders, registers the service, and adds a Start Menu shortcut.
+- [x] **Step 2: Implement `install_deps.ps1` to detect/install `Npcap`** — detection uses the driver/service/registry/DLL; download signature and SHA256 are verified; free-edition silent-install limitations are handled correctly.
+- [x] **Step 3: Build MSI using `candle.exe` and `light.exe`** — completed with WiX CLI 5.0.2 via `packaging/build_msi.ps1`; output is `dist/NetBlood-1.2.0-x64.msi`.
+- [x] **Step 4: Run installation and verify service appears in `services.msc`** — elevated MSI install returned 0; `NetBloodService` is Running/Automatic and serves health/dashboard/API routes.
 - [ ] **Step 5: Commit**
+
+---
+
+## Completion update (2027-01-02)
+
+The Windows native service/MSI path is implemented and validated on the build host. See `docs/WINDOWS_PACKAGING.md` for the full evidence record, commands, artifact hash, and remaining release hardening items (code signing, Burn bundle/Npcap chaining, service recovery actions, clean-VM reboot test, and live Rust/Npcap capture validation).

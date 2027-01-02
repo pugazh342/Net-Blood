@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .runtime_paths import database_path, ensure_database_parent
 from .schema import CLASS_NAMES
 
 
@@ -19,10 +20,10 @@ class FlowStore:
     """Thread-safe SQLite store shared by the FastAPI reference deployment."""
 
     def __init__(self, database: str | None = None) -> None:
-        database = database or os.getenv("AI_NIDS_DB", "data/ai_nids.db")
-        if database != ":memory:":
-            Path(database).parent.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(database, check_same_thread=False)
+        database = database or database_path()
+        self.database = str(database)
+        ensure_database_parent(self.database)
+        self.connection = sqlite3.connect(self.database, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA synchronous=NORMAL")

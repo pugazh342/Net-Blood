@@ -85,3 +85,52 @@ The Phase 1–5 implementation was audited and tested. Core Python tests, fronte
 ## 7. Recommendation
 
 **Accept for controlled demo/staging** with documented defaults. Before production/commercial rollout, complete the production-hardening items in §5.2 and run live-environment validation (Linux NFQUEUE+Suricata drop path, Postgres+NATS HA, mTLS ingress, signed CI releases, and capture-engine runtime tests on supported host).
+
+---
+
+## 8. Windows service/MSI addendum (2027-01-02)
+
+The Windows packaging gap identified after the initial report was addressed with a native pywin32 service host, a PyInstaller onedir build, and a WiX 5 MSI.
+
+### 8.1 Verification results
+
+| Check | Result |
+|---|---:|
+| Python suite after packaging/path/service changes | **98 passed, 1 warning** |
+| React production build | **PASS** |
+| PyInstaller onedir build (`packaging/netblood.spec`) | **PASS** |
+| Packaged EXE API/dashboard smoke with temporary data directory | **PASS** |
+| `--service-debug` foreground service-environment smoke | **PASS** |
+| WiX MSI x64 build (`packaging/netblood.wxs`, WiX CLI 5.0.2) | **PASS** |
+| MSI administrative extraction | **PASS** |
+| Elevated MSI install | **PASS (exit 0)** |
+| `NetBloodService` state after install | **Running / Automatic** |
+| Installed binary path | `"C:\Program Files\NetBlood\NetBlood.exe" --service` |
+| Installed `/api/health`, dashboard, IPS, inline, ML, ops routes | **200 OK** |
+| PCAP upload/replay to installed service | **PASS (`flows_processed=1`)** |
+| ProgramData database/log creation | **PASS** |
+| Start Menu dashboard shortcut target/arguments | **PASS** |
+| Elevated uninstall of prior x86 test package | **PASS (exit 0)** |
+| Elevated install of corrected x64 package | **PASS (exit 0)** |
+
+The final reproducible MSI artifact is `release/windows/NetBlood-1.2.0-x64.msi` with SHA256 `BF749F39E71A06B24F58CAA5A7742D58997FF01E16764E35A62F83AA1E7AAB68`. The final release EXE smoke test, MSI build, administrative extraction, and ServiceInstall table checks passed; the elevated install/service/PCAP evidence in this addendum was obtained from the equivalent package built from the same final runtime and WiX source before release outputs were moved out of Vite's `dist/` directory.
+
+### 8.2 Defects found and fixed during this addendum
+
+- `pywin32` was made Windows-only in `requirements.txt` to prevent Linux/Docker dependency resolution failure.
+- Primary/ML/enterprise database path resolution was centralized in `ai_engine/runtime_paths.py`; `AI_NIDS_DB_PATH` now controls the primary store while legacy `AI_NIDS_DB` remains supported.
+- The service now controls the real `uvicorn.Server` instance and performs bounded shutdown.
+- Service logs use one idempotent root file handler, eliminating duplicate log records.
+- The WiX manifest was corrected from an invalid/non-packaging skeleton to a complete x64 per-machine package.
+- The Npcap helper was corrected to detect the actual driver/registry/DLL state and verify the downloaded installer signature/hash.
+
+### 8.3 Remaining Windows release limitations
+
+- EXE/MSI are unsigned.
+- Npcap is a separately verified prerequisite; no Burn bundle chaining is included yet.
+- MSI service failure-restart actions are not yet encoded.
+- A standalone SCM stop/start script was prepared, but its UAC prompt was canceled; the MSI upgrade still exercised service stop/removal and fresh start.
+- Live Rust/Npcap capture and Windows inline enforcement remain outside the validated packaged-service scope.
+- A clean Windows 10/11 VM reboot/upgrade/uninstall matrix remains recommended before external commercial release.
+
+See `docs/WINDOWS_PACKAGING.md` for the reproducible build/runbook.

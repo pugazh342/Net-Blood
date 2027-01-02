@@ -30,6 +30,7 @@ from .mlops import init_mlops
 from .mlops_routes import router as mlops_router
 from .ops_routes import router as ops_router
 from .rules import alert_for_prediction
+from .runtime_paths import frontend_dist_dir
 from .store import FlowStore
 
 
@@ -470,7 +471,7 @@ def value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
 
 
 # Optional single-port app mode: serve built React dashboard from dist/.
-DIST_DIR = Path(__file__).resolve().parents[1] / "dist"
+DIST_DIR = frontend_dist_dir()
 if DIST_DIR.exists():
     assets = DIST_DIR / "assets"
     if assets.exists():
@@ -493,21 +494,7 @@ if DIST_DIR.exists():
         raise HTTPException(status_code=404, detail="Not found")
 
 
-_shutdown_event = False
-
-
-def _handle_shutdown(signum, frame):
-    """Handle termination signals for graceful shutdown (service + CLI)."""
-    global _shutdown_event
-    _shutdown_event = True
-    print(f"[main] shutdown signal received (signal={signum}), shutting down gracefully...")
-
-
 if __name__ == "__main__":
-    import signal
     import uvicorn
-
-    signal.signal(signal.SIGTERM, _handle_shutdown)
-    signal.signal(signal.SIGINT, _handle_shutdown)
 
     uvicorn.run("ai_engine.main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")), reload=False)

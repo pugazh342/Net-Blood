@@ -16,11 +16,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .runtime_paths import ensure_database_parent, mlops_database_path
+
 VALID_GATING_MODES = {"active", "shadow", "canary"}
 
 
 def _db_path() -> str:
-    return os.getenv("AI_NIDS_MLOPS_DB") or os.getenv("AI_NIDS_DB_PATH") or ":memory:"
+    return mlops_database_path()
 
 
 def _sha256_file(path: Path) -> str | None:

@@ -7,7 +7,7 @@ It combines:
 - **Python (FastAPI)** for ML inference, reference PCAP parsing, IPS/inline orchestration, enterprise control plane, MLOps, and ops/forensics APIs
 - **React (Vite)** for the operator dashboard
 
-> **Project status:** Phases 1–5 delivered as working foundations in this repository (see roadmap/status below). Safe defaults are preserved: detection-first, dry-run enforcement, and opt-in enterprise features.
+> **Project status:** Phases 1–5 delivered as working foundations in this repository (see roadmap/status below). Windows now has a validated onedir executable, native Windows Service host, and WiX/MSI installer path. Safe defaults are preserved: detection-first, loopback-only service binding, dry-run enforcement, and opt-in enterprise features.
 
 ---
 
@@ -156,10 +156,16 @@ npm run dev
 
 Vite dev server: `http://127.0.0.1:5173` (proxies `/api` to `http://127.0.0.1:8000`).
 
-### 3) Run both (dev)
+### 3) Run both (development)
+
+Run the API and Vite dashboard in separate terminals:
 
 ```bash
-npm run dev:all
+# Terminal 1: API on http://127.0.0.1:8000
+python -m uvicorn ai_engine.main:app --host 127.0.0.1 --port 8000
+
+# Terminal 2: Vite dev server on http://127.0.0.1:5173
+npm run dev
 ```
 
 ### Application mode (single port, Windows/Linux)
@@ -176,12 +182,86 @@ python run_app.py
 - Linux service template: `deploy/linux/netblood.service`
 
 #### Package as executable (PyInstaller)
+
+```powershell
+# Windows: builds dashboard, runs tests, and creates release\windows\app\NetBlood\NetBlood.exe
+powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+```
+
 ```bash
-# Windows
-powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1
 # Linux
 bash scripts/build_linux.sh
 ```
+
+The Windows build is an **onedir** PyInstaller application:
+
+```text
+release\windows\app\NetBlood\
+    NetBlood.exe
+    _internal\...
+```
+
+`dist\` remains the frontend-only Vite output; Windows release artifacts are written under `release\windows\` so a later frontend build cannot delete them.
+
+`NetBlood.exe` supports:
+
+```text
+NetBlood.exe                 # desktop/server mode + browser
+NetBlood.exe --service       # Windows SCM entry point
+NetBlood.exe --service-debug # service environment in the console
+NetBlood.exe --dashboard     # open http://127.0.0.1:8000 in the browser
+```
+
+#### Build the Windows MSI and service installer
+
+After `scripts\build_windows.ps1` succeeds:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build_msi.ps1
+```
+
+Output:
+
+```text
+release\windows\NetBlood-<version>-x64.msi
+```
+
+The MSI:
+
+- Installs to `C:\Program Files\NetBlood`
+- Registers and starts `NetBloodService` (`NetBlood AI-NIDS Service`)
+- Runs as `LocalSystem` with `NetBlood.exe --service`
+- Binds the API/dashboard to `http://127.0.0.1:8000`
+- Creates writable state under `C:\ProgramData\NetBlood`
+- Adds a Start Menu shortcut named **NetBlood Dashboard**
+- Stops and removes the service on uninstall while preserving ProgramData by default
+
+Install or uninstall silently from an elevated shell:
+
+```powershell
+msiexec /i "release\windows\NetBlood-1.2.0-x64.msi" /qn /l*v "$env:TEMP\netblood-install.log"
+msiexec /x "release\windows\NetBlood-1.2.0-x64.msi" /qn /l*v "$env:TEMP\netblood-uninstall.log"
+```
+
+The MSI is unsigned until a code-signing certificate is configured. See
+[`docs/WINDOWS_PACKAGING.md`](docs/WINDOWS_PACKAGING.md) for build details,
+verification commands, Npcap handling, logging, upgrade/uninstall behavior, and
+current limitations.
+
+#### Npcap on Windows
+
+Npcap is optional for the bundled demo and PCAP/PCAPng replay paths; it is only
+required for live capture. The helper below detects the running Npcap driver or
+registry installation, verifies the official download signature/hash, and
+launches the vendor installer:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\install_deps.ps1
+```
+
+Free Npcap silent installation is restricted to Npcap OEM. The script therefore
+uses the normal vendor setup UI for the free installer; supply `-OemInstaller`
+with a licensed OEM installer for silent deployment.
 
 #### Docker (Linux container)
 ```bash
@@ -200,7 +280,11 @@ docker run --rm -p 8000:8000 netblood:latest
 | `AI_NIDS_API_KEY` | empty | Optional shared API key for `/api/*` (except `/api/health`) |
 | `AI_NIDS_CORS_ORIGINS` | `*` | Comma-separated CORS origins |
 | `AI_NIDS_RATE_LIMIT_PER_MIN` | `0` | Optional in-process rate limit (`0` disables) |
-| `AI_NIDS_DB_PATH` | local DB path | SQLite path (used by store/mlops where applicable) |
+| `AI_NIDS_DB_PATH` | `<data-dir>/ai_nids.db` | Canonical SQLite path shared by the main store and optional ML/enterprise stores |
+| `AI_NIDS_DB` | legacy DB path | Backwards-compatible primary-store path; used only when `AI_NIDS_DB_PATH` is unset |
+| `NETBLOOD_DATA_DIR` | platform-specific data directory | Overrides the writable data directory for databases |
+| `NETBLOOD_HOME` | repo / `%LOCALAPPDATA%\NetBlood` / `%PROGRAMDATA%\NetBlood` in service mode | Overrides the NetBlood state root; logs go under `<home>/logs` |
+| `NETBLOOD_LOG_DIR` | `<home>/logs` | Overrides the service log directory |
 | `AI_NIDS_MODEL_DIR` | `saved_models` | Model artifact directory |
 | `AI_NIDS_MODEL_TYPE` | `xgboost` | `xgboost` / `dnn` / `autoencoder` / `ensemble` |
 
@@ -259,7 +343,7 @@ docker run --rm -p 8000:8000 netblood:latest
 - `GET /api/flows`
 - `POST /api/predict`
 - `POST /api/predict/batch`
-- `POST /api/ingest/pcap`
+- `POST /api/capture/pcap`
 - `GET /api/report`
 
 ### IPS (Phase 1)
@@ -325,6 +409,10 @@ cargo test -p nids_core -p alert_engine -p api_server -p enforcement -p response
 
 > Note: `capture_engine` runtime tests may be environment-sensitive on Windows/Npcap setups. Workspace compile/check and the other crate tests can still validate the Rust core.
 
+### Windows installer/service verification
+
+Build and installation commands, service paths, and the latest MSI validation record are in [`docs/WINDOWS_PACKAGING.md`](docs/WINDOWS_PACKAGING.md). The packaged Windows service is loopback-only; use an authenticated reverse proxy or VPN before exposing the dashboard remotely.
+
 ---
 
 ## Security and safety notes
@@ -333,7 +421,8 @@ cargo test -p nids_core -p alert_engine -p api_server -p enforcement -p response
 - **Enterprise mode is opt-in** and should be configured with strong `AI_NIDS_JWT_SECRET` / bootstrap token and/or OIDC.
 - **Inline blocking is opt-in.** Keep `dry-run` and fail-open defaults until validated in a lab/staging environment.
 - **Windows inline NFQUEUE is not supported.** Windows enforcement is reactive (`netsh` adapter) when explicitly enabled.
-- **Release signing:** the provided manifest script supports SHA256 + optional HMAC; use Sigstore/cosign or ed25519 in CI for production-grade signing.
+- **Release signing:** the provided manifest script supports SHA256 + optional HMAC; use Authenticode for Windows EXE/MSI signing and Sigstore/cosign or ed25519 for release-manifest signing in CI.
+- **Windows service privilege:** `NetBloodService` runs as `LocalSystem` because capture/firewall operations may require elevated rights. In a high-security deployment, split the privileged capture/response helper from the web/API service and restrict the service via firewall and least-privilege policies.
 
 ---
 
@@ -351,6 +440,7 @@ cargo test -p nids_core -p alert_engine -p api_server -p enforcement -p response
 - `PROJECT_REPORT.md` / `PROJECT_REPORT.pdf` — project report (Phases 1–5)
 - `docs/ENTERPRISE_NIDS_NIPS_DESIGN.md` / `.pdf` — architecture and roadmap/design
 - `docs/AUDIT_TEST_REPORT.md` / `.pdf` — audit/test report
+- `docs/WINDOWS_PACKAGING.md` — Windows EXE/service/MSI build, install, verification, and troubleshooting runbook
 - `config.example.toml` — capture engine config example
 
 ---
@@ -361,9 +451,11 @@ cargo test -p nids_core -p alert_engine -p api_server -p enforcement -p response
 - No real Postgres/NATS cluster runtime validation was executed in this development sandbox.
 - `capture_engine` runtime tests can fail on some Windows/Npcap environments due to external DLL/runtime issues.
 - Postgres enterprise backend includes factory/RLS schema/entrypoint; full CRUD parity and real DB integration tests remain production-hardening work.
+- The Windows EXE/MSI is unsigned and does not yet chain Npcap as an automated Burn prerequisite; live Rust/Npcap capture is not included in the validated packaged-service path.
+- Windows MSI recovery actions and a clean-VM reboot/upgrade/uninstall matrix remain final release-hardening work.
 
 ---
 
 ## License
 
-No license file is currently included in this repository. Add a `LICENSE` file before external distribution.
+Net-Blood is released under the MIT License. See [`LICENSE`](LICENSE).

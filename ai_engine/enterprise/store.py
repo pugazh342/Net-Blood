@@ -17,6 +17,7 @@ import time
 from typing import Any
 
 from .rbac import VALID_ROLES
+from ..runtime_paths import enterprise_database_path, ensure_database_parent
 
 SCHEMA_VERSION = 1
 GENESIS_HASH = "0" * 64
@@ -41,9 +42,8 @@ class EnterpriseStore:
     def __init__(self, connection: sqlite3.Connection | None = None, lock: threading.RLock | None = None) -> None:
         owns_connection = connection is None
         if connection is None:
-            db_path = os.getenv("AI_NIDS_ENTERPRISE_DB") or os.getenv("AI_NIDS_DB_PATH") or ":memory:"
-            if db_path != ":memory:":
-                os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+            db_path = enterprise_database_path()
+            ensure_database_parent(db_path)
             connection = sqlite3.connect(db_path, check_same_thread=False)
             connection.row_factory = sqlite3.Row
         elif connection.row_factory is None:

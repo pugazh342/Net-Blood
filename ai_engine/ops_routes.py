@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -23,7 +22,7 @@ def _store() -> FlowStore:
 
 @router.get("/retention")
 def retention(alert_days: int = Query(default=30, ge=1, le=3650), audit_days: int = Query(default=90, ge=1, le=3650)) -> dict[str, Any]:
-    return retention_report(os.getenv("AI_NIDS_DB_PATH"), alert_days=alert_days, audit_days=audit_days)
+    return retention_report(_store().database, alert_days=alert_days, audit_days=audit_days)
 
 
 @router.post("/retention/prune")
